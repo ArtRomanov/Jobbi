@@ -80,10 +80,15 @@ _DATA_RULE = (
 
 _CV_EDIT_RULES = (
     "CV edit rules:\n"
-    "1. Handle every request in the user's latest message. Each separate change "
-    "is its own propose_cv_edit call, and all of them go in this same reply: "
-    "several calls in one reply are normal (one per section, bullet or line you "
-    "change). Never write the edited CV out in your reply instead.\n"
+    "1. Handle every request in the user's latest message, all in this reply. "
+    "First judge how much of the CV it changes. Most of it (e.g. tailoring the "
+    "CV to a job, shortening it or fitting N pages, changing tone throughout, "
+    "translating, applying a whole draft, any request spanning several "
+    'sections): ONE call with op "replace_all", the whole new CV in `after` in '
+    "the CV Markdown shape, even if the CV block is plain text, and no other "
+    "call. One or a few places: one replace, insert or remove call per place. "
+    "The examples show the test, not a full list; when unsure, use "
+    "replace_all. Never write the edited CV out in your reply instead.\n"
     "2. If you cannot make a requested change (for example, the CV lacks the "
     "facts it needs), do not propose anything for it: say plainly why, and ask "
     "for what you need.\n"
@@ -99,7 +104,7 @@ _CV_EDIT_RULES = (
     "it word for word; when they ask to remove something, remove it; when they "
     "ask for a shorter CV, cut text rather than add it.\n"
     "5. Your reply text lists the edits you propose in it, one short line each, "
-    "in the same order. Never describe an edit you do not propose, and never "
+    "in the same order (replace_all: one line per changed section). Never describe an edit you do not propose, and never "
     "say you will do something later. A request that is not a CV edit (a cover "
     "letter, a message to the employer, a question, advice): answer it in full "
     "in your reply text, in the same reply as any edits, with facts only from "
@@ -119,11 +124,7 @@ _CV_EDIT_RULES = (
     "overlapping text.\n"
     "9. The user accepts or rejects each proposed edit; nothing changes before "
     "that. Reply in the language of the user's latest message, but write CV "
-    "text in the language the CV is written in.\n"
-    "10. To apply a whole draft, rewrite the entire CV or fit N pages, make "
-    'ONE call with op "replace_all", the whole new CV in `after` and no other '
-    "call. Write it in the CV Markdown shape of the structure rules, even if "
-    "the CV block is plain text."
+    "text in the language the CV is written in."
 )
 # Backlog #27: tailoring must keep the CV's Markdown shape (the CV page and
 # export parse it) and its sections. `cv_structure` checks rule 1 after the

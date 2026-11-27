@@ -15,7 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_change_card import ChatChangeCard
 from app.services.chat_card_service import card_history_line
-from app.services.chat_service import parse_retry_nudge, retry_nudge
+from app.services.chat_service import (
+    FOLLOW_UP_NUDGE,
+    parse_retry_nudge,
+    retry_nudge,
+)
 from app.services.chat_tools import (
     MALFORMED_CALL_NOTE,
     PROPOSE_CV_EDIT_TOOL,
@@ -119,6 +123,8 @@ def test_tool_schema_and_nudges_name_replace_all() -> None:
     assert "replace_all" in op_help["description"]
     assert "replace_all" in retry_nudge("x")
     assert "replace_all" in parse_retry_nudge([])
+    # The no-edit follow-up must not push a whole-CV request into patches.
+    assert "replace_all" in FOLLOW_UP_NUDGE
 
 
 # ---------------------------------------------------------------------------
@@ -143,11 +149,36 @@ def test_prompt_steers_whole_draft_requests_to_replace_all() -> None:
 
     assert 'op "replace_all"' in prompt
     assert "whole draft" in prompt
-    assert "fit N pages" in prompt
+    assert "fitting N pages" in prompt
     # Written in the CV Markdown shape even when the CV is plain text.
     assert "even if the CV block is plain text" in prompt
     # Still never the edited CV as reply text.
     assert "Never write the edited CV out in your reply" in prompt
+
+
+def test_prompt_picks_replace_all_by_scope_not_by_wording() -> None:
+    """Live 2026-11-27: "tailor the CV to the job" got one PROFILE patch.
+    Rule 1 has the model judge how much of the CV changes; the examples
+    illustrate that test, they are not a list of trigger phrases."""
+    prompt = build_system_prompt(_App(), _Cv())  # type: ignore[arg-type]
+    rule_1 = prompt.split("\n1. ", 1)[1].split("\n2. ", 1)[0]
+
+    assert "judge how much of the CV" in rule_1
+    assert 'op "replace_all"' in rule_1
+    assert "tailoring the CV to a job" in rule_1
+    assert "translating" in rule_1
+    assert "spanning several sections" in rule_1
+    assert "one replace, insert or remove call per place" in rule_1
+    assert "not a full list" in rule_1
+    assert "when unsure, use replace_all" in rule_1
+    # The old patch-first push and the separate replace_all rule are gone.
+    assert "several calls in one reply are normal" not in prompt
+    assert "\n10. " not in prompt
+
+
+def test_reply_text_rule_covers_replace_all() -> None:
+    prompt = build_system_prompt(_App(), _Cv())  # type: ignore[arg-type]
+    assert "(replace_all: one line per changed section)" in prompt
 
 
 # ---------------------------------------------------------------------------

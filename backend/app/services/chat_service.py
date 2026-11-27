@@ -272,8 +272,9 @@ _PROMISE = re.compile(
 FOLLOW_UP_NUDGE = (
     "Your reply above proposed no CV edit. The CV block in the first system "
     "message is the current CV; you have no other tool and nothing to fetch. "
-    "Now call propose_cv_edit once for each change the user asked for in "
-    "their latest message, all in this reply. If no change was asked for, or "
+    "Now propose the changes the user asked for in their latest message, all "
+    'in this reply: ONE op "replace_all" call if they change most of the CV, '
+    "else one call per place. If no change was asked for, or "
     "a change cannot be made, say so in one sentence instead. Do not repeat "
     "your earlier text."
 )

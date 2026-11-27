@@ -341,7 +341,7 @@ def test_system_prompt_has_the_request_following_rules() -> None:
 
     for phrase in (
         "Handle every request in the user's latest message",
-        "several calls in one reply are normal",
+        "all in this reply",
         "say plainly why",
         "Never invent facts",
         "explicit instruction wins",
@@ -378,7 +378,7 @@ def test_system_prompt_answers_non_edit_requests_in_the_reply() -> None:
         "facts only from the CV block and the user's messages",
         "A cover letter is not the CV",
         "Never write the edited CV out in your reply",
-        "fit N pages",
+        "fitting N pages",
     ):
         assert phrase in prompt, phrase
 
