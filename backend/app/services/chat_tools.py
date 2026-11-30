@@ -58,12 +58,12 @@ PROPOSE_CV_EDIT_TOOL: dict[str, Any] = {
     "function": {
         "name": PROPOSE_CV_EDIT,
         "description": (
-            "Propose ONE edit to the candidate's CV text. The user sees it as a "
+            "Propose an edit to the candidate's CV text. The user sees it as a "
             "card and decides to accept or reject it; nothing changes before "
-            "that. Call it once per separate edit; when the user asks for "
-            "several changes, call it several times in the same reply. Quote CV "
-            "passages exactly as they appear in the CV block, character for "
-            "character."
+            "that. For one or a few places: one call per place, all in the "
+            "same reply. When the request changes most of the CV: one "
+            "replace_all call instead (edit rule 1). Quote CV passages exactly "
+            "as they appear in the CV block, character for character."
         ),
         # Groq checks every call against this schema and fails the whole reply
         # (`tool_use_failed`) on a mismatch, so the schema only says what it

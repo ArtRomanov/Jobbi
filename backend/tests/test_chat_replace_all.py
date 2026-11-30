@@ -127,6 +127,16 @@ def test_tool_schema_and_nudges_name_replace_all() -> None:
     assert "replace_all" in FOLLOW_UP_NUDGE
 
 
+def test_tool_description_follows_the_scope_rule() -> None:
+    """The tool description goes out with every request: it must not tell
+    the model to split a whole-CV request ("tailor it") into patches."""
+    description = PROPOSE_CV_EDIT_TOOL["function"]["description"]
+    assert "Propose ONE edit" not in description
+    assert "call it several times" not in description
+    assert "replace_all" in description
+    assert "one call per place" in description
+
+
 # ---------------------------------------------------------------------------
 # Prompt
 # ---------------------------------------------------------------------------
