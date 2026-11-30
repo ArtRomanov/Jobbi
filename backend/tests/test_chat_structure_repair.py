@@ -252,6 +252,13 @@ def test_structure_rules_follow_the_edit_rules_when_a_cv_is_linked() -> None:
     assert "structure or format the CV" in _CV_STRUCTURE_RULES
 
 
+def test_structure_rule_leaves_the_op_to_edit_rule_1() -> None:
+    """Structuring a plain CV spans every section: edit rule 1 picks the op
+    (replace_all), so structure rule 4 must not ask for one edit per section."""
+    assert "one section per edit" not in _CV_STRUCTURE_RULES
+    assert "keeping every word as it is" in _CV_STRUCTURE_RULES
+
+
 def test_no_structure_rules_without_a_cv() -> None:
     assert _CV_STRUCTURE_RULES not in build_system_prompt(_App(), None)  # type: ignore[arg-type]
 

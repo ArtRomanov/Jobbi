@@ -146,7 +146,7 @@ _CV_STRUCTURE_RULES = (
     "the user only (edit rule 3). If a part is unknown, leave it out.\n"
     "4. When the user asks to structure or format the CV (e.g. a plain-text CV "
     'with no "#" headings), propose edits that only add the "#", "##", "###", '
-    '"####" and "- " markup above, one section per edit, keeping every word '
+    '"####" and "- " markup above, keeping every word '
     "as it is."
 )
 _NO_CV_RULES = (
