@@ -48,6 +48,7 @@ from app.services.chat_tools import (
     PASSAGE_NOT_FOUND_NOTE,
     PROPOSE_CV_EDIT_TOOL,
     REJECTED_CALLS_NOTE,
+    WHOLE_CV_SHAPE_NOTE,
     CallRejection,
     CvEdit,
     check_propose_cv_edit,
@@ -640,6 +641,8 @@ class _CallOutcome:
     failed: int  # calls that are not a usable edit
     left_out: list[list[str]]  # per edit the fact guard left out: its names
     unplaced: int = 0  # edits whose quoted passage is not in the CV
+    # replace_all calls without the CV Markdown shape (not counted in failed)
+    shape_failed: int = 0
 
 
 def _call_outcome(
@@ -649,9 +652,11 @@ def _call_outcome(
     # note for the whole reply instead of a malformed-call line.
     rejected = any(c.rejected is not None for c in calls)
     calls = [c for c in calls if c.rejected is None]
+    shape_failed = 0
     if cv is not None:
         edits, rejections = _validate_calls(calls, cv.content)
-        failed = len(rejections)
+        shape_failed = sum(r.is_replace_all_shape for r in rejections)
+        failed = len(rejections) - shape_failed
     else:
         edits, failed = [], len(calls)
     unplaced = 0
@@ -668,6 +673,7 @@ def _call_outcome(
         failed=failed,
         left_out=left_out,
         unplaced=unplaced,
+        shape_failed=shape_failed,
     )
 
 
@@ -809,7 +815,7 @@ async def _stream_reply(
     full_response: list[str] = []
     calls: list[LlmToolCall] = []
     # Parser-rejected first calls whose retry brought no call back.
-    carried_failed = 0
+    carried: list[CallRejection] = []
     try:
         async for item in _stream_sized(turn, fit, on_sent=keep_sent):
             if isinstance(item, LlmToolCall):
@@ -873,7 +879,7 @@ async def _stream_reply(
         estimate, build = _second_build(turn, fit, reply, nudge)
         if estimate > (budget := turn.budget()):
             logger.info("chat_retry_skipped", estimated_tokens=estimate, budget=budget)
-            carried_failed = len(parser_rejected)
+            carried = parser_rejected
         else:
             logger.info("chat_parse_retry", reasons=[r.reason for r in parser_rejected])
             async for chunk in _stream_second_call(
@@ -889,7 +895,7 @@ async def _stream_reply(
             if not calls:
                 # No call came back (rate-limited, too large, or text only):
                 # the first calls keep their note.
-                carried_failed = len(parser_rejected)
+                carried = parser_rejected
     elif tools and needs_follow_up("".join(full_response), calls):
         # One nudge, never more: the model announced edits but made none.
         # It reuses the trimmed messages, and is skipped if it would not fit.
@@ -916,7 +922,9 @@ async def _stream_reply(
     user_texts = [m.content for m in history if m.role == "user"]
     job_post = application.notes or ""
     outcome = _call_outcome(calls, cv, user_texts=user_texts, job_post=job_post)
-    outcome.failed += carried_failed
+    carried_shape = sum(r.is_replace_all_shape for r in carried)
+    outcome.failed += len(carried) - carried_shape
+    outcome.shape_failed += carried_shape
     if cv is not None and _all_unplaced(outcome):
         # No card would come of the reply: every quote missed the CV. One
         # retry, never more, told to copy the quote exactly (the model's quote
@@ -951,6 +959,7 @@ async def _stream_reply(
                     edits=retried.edits,
                     rejected=outcome.rejected or retried.rejected,
                     failed=outcome.failed + retried.failed,
+                    shape_failed=outcome.shape_failed + retried.shape_failed,
                     left_out=retried.left_out,
                     unplaced=retried.unplaced,
                 )
@@ -994,6 +1003,7 @@ async def _stream_reply(
                         edits=repaired.edits,
                         rejected=outcome.rejected or repaired.rejected,
                         failed=outcome.failed + repaired.failed,
+                        shape_failed=outcome.shape_failed + repaired.shape_failed,
                         left_out=left_out,
                         unplaced=outcome.unplaced + repaired.unplaced,
                     )
@@ -1005,6 +1015,7 @@ async def _stream_reply(
     notes = (
         [REJECTED_CALLS_NOTE[language]] * outcome.rejected
         + [MALFORMED_CALL_NOTE] * outcome.failed
+        + [WHOLE_CV_SHAPE_NOTE[language]] * outcome.shape_failed
         + [PASSAGE_NOT_FOUND_NOTE[language]] * outcome.unplaced
         + [unsupported_names_note(names, language) for names in left_out]
     )

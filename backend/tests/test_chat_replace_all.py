@@ -23,6 +23,7 @@ from app.services.chat_service import (
 from app.services.chat_tools import (
     MALFORMED_CALL_NOTE,
     PROPOSE_CV_EDIT_TOOL,
+    WHOLE_CV_SHAPE_NOTE,
     CallRejection,
     check_propose_cv_edit,
 )
@@ -589,3 +590,36 @@ async def test_chat_retry_after_a_shape_rejection_carries_the_shape_line(
     assert _SHAPE_FIX in nudge["content"]
     (card,) = _cards(events)
     assert card["after_text"] == NEW_CV
+
+
+# ---------------------------------------------------------------------------
+# Still the wrong shape after the retry: a specific note
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [("tailor the whole CV", "en"), ("Адаптируй CV полностью под вакансию", "ru")],
+)
+async def test_whole_cv_in_the_wrong_shape_twice_gets_the_shape_note(
+    client: httpx.AsyncClient, setup: dict[str, str], text: str, language: str
+) -> None:
+    plain = [_chunk("Tailored."), *_call_chunks(0, _PLAIN_WHOLE)]
+    fake = _SequenceGroq(plain, plain)
+
+    events = await _send_seq(client, setup, fake, text)
+
+    assert len(fake.calls) == 2  # one parse retry, never more
+    assert _cards(events) == []
+    tokens = _tokens(events)
+    assert WHOLE_CV_SHAPE_NOTE[language] in tokens  # type: ignore[index]
+    assert MALFORMED_CALL_NOTE not in tokens
+    assert (await _cv_content(client, setup))["content"] == CV_TEXT
+
+
+def test_shape_note_points_to_structure_my_cv() -> None:
+    assert WHOLE_CV_SHAPE_NOTE["en"] == (
+        "The assistant returned the whole CV in a format the app can't use. "
+        "Try again, or use “Structure my CV” first."
+    )
+    assert "Structure my CV" in WHOLE_CV_SHAPE_NOTE["ru"]

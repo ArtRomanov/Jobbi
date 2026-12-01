@@ -51,6 +51,21 @@ PASSAGE_NOT_FOUND_NOTE: dict[Language, str] = {
     ),
 }
 
+# A whole-CV edit (replace_all) of a CV in the Markdown shape that came back
+# without a "#"/"##" heading, even after the retry: no card, and the user is
+# pointed at the quick action that puts the CV in that shape.
+WHOLE_CV_SHAPE_NOTE: dict[Language, str] = {
+    "en": (
+        "The assistant returned the whole CV in a format the app can't use. "
+        "Try again, or use \u201cStructure my CV\u201d first."
+    ),
+    "ru": (
+        "Ассистент вернул CV целиком в формате, который приложение не может "
+        "использовать. Попробуйте ещё раз или сначала нажмите "
+        "\u00abStructure my CV\u00bb."
+    ),
+}
+
 # Bounds one reply; extra calls are dropped with the malformed note.
 MAX_CARDS_PER_REPLY = 10
 
