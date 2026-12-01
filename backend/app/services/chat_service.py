@@ -388,9 +388,12 @@ def _edge_paragraphs(text: str) -> list[str]:
 
 
 def _validate_calls(
-    calls: list[LlmToolCall],
+    calls: list[LlmToolCall], cv: str
 ) -> tuple[list[CvEdit], list[CallRejection]]:
     """Split the model's tool calls into usable edits and rejections.
+
+    `cv` is the CV the cards would be made against (the shape a replace_all
+    must keep).
 
     Each rejection is logged once, with the call's shape only (see
     `CallRejection`): never CV text or argument values.
@@ -398,7 +401,7 @@ def _validate_calls(
     edits: list[CvEdit] = []
     rejections: list[CallRejection] = []
     for call in calls:
-        result = check_propose_cv_edit(call.name, call.arguments)
+        result = check_propose_cv_edit(call.name, call.arguments, cv=cv)
         if isinstance(result, CvEdit) and len(edits) >= MAX_CARDS_PER_REPLY:
             result = CallRejection(reason="over_card_limit")
         if isinstance(result, CvEdit):
@@ -433,14 +436,16 @@ def _log_rejection(rejection: CallRejection) -> None:
     )
 
 
-def _all_parser_rejected(calls: list[LlmToolCall]) -> list[CallRejection] | None:
+def _all_parser_rejected(
+    calls: list[LlmToolCall], cv: str | None
+) -> list[CallRejection] | None:
     """The rejections when the reply has calls and our parser rejects them all.
 
     Checked without logging: the caller logs them if it acts on them.
     """
     if not calls or any(c.rejected is not None for c in calls):
         return None
-    results = [check_propose_cv_edit(c.name, c.arguments) for c in calls]
+    results = [check_propose_cv_edit(c.name, c.arguments, cv=cv) for c in calls]
     rejections = [r for r in results if isinstance(r, CallRejection)]
     return rejections if len(rejections) == len(results) else None
 
@@ -632,7 +637,7 @@ def _call_outcome(
     rejected = any(c.rejected is not None for c in calls)
     calls = [c for c in calls if c.rejected is None]
     if cv is not None:
-        edits, rejections = _validate_calls(calls)
+        edits, rejections = _validate_calls(calls, cv.content)
         failed = len(rejections)
     else:
         edits, failed = [], len(calls)
@@ -837,7 +842,11 @@ async def _stream_reply(
                 # Rate-limited or too large (the retry kept the first reply):
                 # the rejected edits still get their note.
                 calls.append(LlmToolCall(name="", arguments="", rejected=rejection))
-    elif tools and (parser_rejected := _all_parser_rejected(calls)):
+    elif tools and (
+        parser_rejected := _all_parser_rejected(
+            calls, cv.content if cv is not None else None
+        )
+    ):
         # Groq accepted the calls but our parser rejected every one (wrong
         # name, bad JSON, invalid arguments): no card would come of the
         # reply. One retry, never more, told only which rule each call broke;

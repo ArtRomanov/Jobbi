@@ -16,6 +16,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -202,7 +203,7 @@ class _ProposeCvEditArgs(BaseModel):
         return _POSITION_SYNONYMS.get(word, word)
 
     @model_validator(mode="after")
-    def _check_op_fields(self) -> Self:
+    def _check_op_fields(self, info: ValidationInfo) -> Self:
         # Custom error types: the rejection log names the rule that failed.
         match self.op:
             case "replace":
@@ -234,7 +235,9 @@ class _ProposeCvEditArgs(BaseModel):
                     raise PydanticCustomError(
                         "replace_all_fields", "replace_all needs the whole CV in after"
                     )
-                if not _MARKDOWN_HEADING.search(self.after or ""):
+                if _needs_heading(info) and not _MARKDOWN_HEADING.search(
+                    self.after or ""
+                ):
                     raise PydanticCustomError(
                         "replace_all_shape",
                         "replace_all needs the CV in Markdown (# / ## headings)",
@@ -242,9 +245,21 @@ class _ProposeCvEditArgs(BaseModel):
         return self
 
 
-# A whole-CV edit must be in the CV Markdown shape: at least one `#`/`##`
-# heading line. Keeps a stray plain-text draft (or a cut-off scrap) out.
+# A whole-CV edit of a CV in the Markdown shape (at least one `#`/`##`
+# heading line) must keep that shape: keeps a stray plain-text draft (or a
+# cut-off scrap) out. A plain-text CV may be replaced by plain text: the CV
+# page and the export already handle that CV.
 _MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,2}[ \t]+\S", re.MULTILINE)
+
+
+def _needs_heading(info: ValidationInfo) -> bool:
+    """A replace_all needs a heading unless the CV it replaces has none.
+
+    The CV comes in the validation context; without one (no CV known) the
+    heading is required.
+    """
+    cv = (info.context or {}).get("cv")
+    return not isinstance(cv, str) or bool(_MARKDOWN_HEADING.search(cv))
 
 
 def _word(value: str) -> str:
@@ -364,8 +379,14 @@ def _shape_fields(raw: Any) -> dict[str, Any]:
     return fields
 
 
-def check_propose_cv_edit(name: str, arguments: str) -> CvEdit | CallRejection:
-    """Validate one tool call: the edit, or why it is not one."""
+def check_propose_cv_edit(
+    name: str, arguments: str, *, cv: str | None = None
+) -> CvEdit | CallRejection:
+    """Validate one tool call: the edit, or why it is not one.
+
+    `cv` is the CV the card would be made against: a replace_all of a CV with
+    no `#`/`##` heading may itself have none. Without it, one is required.
+    """
     logged_name = name[:_MAX_LOGGED_NAME]
     if _canonical_name(name) != PROPOSE_CV_EDIT:
         return CallRejection(reason="wrong_name", log_fields={"name": logged_name})
@@ -383,7 +404,7 @@ def check_propose_cv_edit(name: str, arguments: str) -> CvEdit | CallRejection:
         )
     raw = _unwrap(raw)
     try:
-        args = _ProposeCvEditArgs.model_validate(raw)
+        args = _ProposeCvEditArgs.model_validate(raw, context={"cv": cv})
     except ValidationError as e:
         errors = [
             {
@@ -399,9 +420,11 @@ def check_propose_cv_edit(name: str, arguments: str) -> CvEdit | CallRejection:
     return _to_edit(args)
 
 
-def parse_propose_cv_edit(name: str, arguments: str) -> CvEdit | None:
+def parse_propose_cv_edit(
+    name: str, arguments: str, *, cv: str | None = None
+) -> CvEdit | None:
     """Validate one tool call; None when it is not a usable `propose_cv_edit`."""
-    result = check_propose_cv_edit(name, arguments)
+    result = check_propose_cv_edit(name, arguments, cv=cv)
     return result if isinstance(result, CvEdit) else None
 
 

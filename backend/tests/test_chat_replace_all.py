@@ -458,3 +458,89 @@ async def test_history_endpoint_returns_the_card(
         f"{APPS}/{setup['app_id']}/chat", headers=_h(setup["token"])
     )
     assert [c["op"] for c in resp.json()[-1]["cards"]] == ["replace_all"]
+
+
+# ---------------------------------------------------------------------------
+# Shape check relative to the CV the card is made against
+# ---------------------------------------------------------------------------
+
+PLAIN_CV = (
+    "JANE DOE\n"
+    "jane@example.com\n"
+    "\n"
+    "PROFILE\n"
+    "SRE, 5 years of production ops.\n"
+    "\n"
+    "SKILLS\n"
+    "Python, Kubernetes"
+)
+PLAIN_AFTER = (
+    "JANE DOE\n"
+    "jane@example.com\n"
+    "\n"
+    "PROFILE\n"
+    "SRE with 5 years of production ops and Kubernetes.\n"
+    "\n"
+    "SKILLS\n"
+    "Kubernetes, Python"
+)
+_PLAIN_WHOLE = {"op": "replace_all", "after": PLAIN_AFTER}
+
+
+def test_plain_cv_may_be_replaced_by_plain_text() -> None:
+    """Live 2026-11-30: a 15k plain-text CV; the model kept the plain shape
+    and both replace_all calls were rejected for having no heading."""
+    edit = check_propose_cv_edit(
+        "propose_cv_edit", json.dumps(_PLAIN_WHOLE), cv=PLAIN_CV
+    )
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == PLAIN_AFTER
+
+
+def test_cv_with_only_entry_headings_counts_as_plain() -> None:
+    cv = "JANE DOE\n\n### SRE — Acme\nOps."
+    edit = check_propose_cv_edit("propose_cv_edit", json.dumps(_PLAIN_WHOLE), cv=cv)
+    assert not isinstance(edit, CallRejection)
+
+
+@pytest.mark.parametrize("cv", [CV_TEXT, "Jane\n\n  ## Skills\nPython", None])
+def test_markdown_cv_still_needs_a_heading(cv: str | None) -> None:
+    result = check_propose_cv_edit("propose_cv_edit", json.dumps(_PLAIN_WHOLE), cv=cv)
+    assert isinstance(result, CallRejection)
+    assert [e["type"] for e in result.log_fields["errors"]] == ["replace_all_shape"]
+
+
+@pytest.mark.parametrize("after", [None, "", "  \n\t "])
+def test_plain_cv_still_rejects_an_empty_whole_cv(after: str | None) -> None:
+    args = json.dumps({"op": "replace_all", "after": after})
+    result = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert isinstance(result, CallRejection)
+    assert result.reason == "invalid_args"
+
+
+async def _plain_setup(client: httpx.AsyncClient, token: str) -> dict[str, str]:
+    cv_id = await _create_cv(client, token, PLAIN_CV)
+    app_id = await _create_app(client, token, cv_id)
+    return {"token": token, "cv_id": cv_id, "app_id": app_id}
+
+
+async def test_plain_cv_gets_a_plain_whole_cv_card(
+    client: httpx.AsyncClient, registered_user: dict
+) -> None:
+    s = await _plain_setup(client, registered_user["access_token"])
+
+    events, fake = await _send(
+        client,
+        s,
+        _chunk("Tailored it."),
+        *_call_chunks(0, _PLAIN_WHOLE),
+        text="Адаптируй CV полностью под вакансию",
+    )
+
+    assert len(fake.calls) == 1  # no parse retry, no structure repair
+    (card,) = _cards(events)
+    assert card["op"] == "replace_all"
+    assert card["before_text"] == PLAIN_CV
+    assert card["after_text"] == PLAIN_AFTER
+    assert card["warning"] is None
+    assert MALFORMED_CALL_NOTE not in _tokens(events)
