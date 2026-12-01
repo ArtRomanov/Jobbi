@@ -623,3 +623,68 @@ def test_shape_note_points_to_structure_my_cv() -> None:
         "Try again, or use “Structure my CV” first."
     )
     assert "Structure my CV" in WHOLE_CV_SHAPE_NOTE["ru"]
+
+
+# ---------------------------------------------------------------------------
+# One wrapping code fence around the whole CV is stripped
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        f"```markdown\n{NEW_CV}\n```",
+        f"```\n{NEW_CV}\n```",
+        f"```md\n{NEW_CV}\n```",
+        f"\n  ```Markdown  \n{NEW_CV}\n```  \n",
+        f"```markdown\r\n{NEW_CV}\r\n```",
+    ],
+)
+def test_one_wrapping_fence_is_stripped(after: str) -> None:
+    args = json.dumps({"op": "replace_all", "after": after})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=CV_TEXT)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == NEW_CV
+
+
+def test_a_cv_with_inner_fences_is_left_as_is() -> None:
+    after = "```\nA\n```\n\nJANE DOE\n\n```\nB\n```"
+    args = json.dumps({"op": "replace_all", "after": after})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == after
+
+
+@pytest.mark.parametrize("after", ["```\n```", "```markdown\n  \n```"])
+def test_an_empty_fenced_cv_is_rejected(after: str) -> None:
+    args = json.dumps({"op": "replace_all", "after": after})
+    result = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert isinstance(result, CallRejection)
+
+
+def test_a_fenced_plain_cv_still_needs_headings_on_a_markdown_cv() -> None:
+    args = json.dumps({"op": "replace_all", "after": f"```\n{PLAIN_AFTER}\n```"})
+    result = check_propose_cv_edit("propose_cv_edit", args, cv=CV_TEXT)
+    assert isinstance(result, CallRejection)
+    assert result.is_replace_all_shape
+
+
+def test_only_replace_all_is_unfenced() -> None:
+    fenced = "```\nPython\n```"
+    args = json.dumps({"op": "replace", "before": "- Python", "after": fenced})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=CV_TEXT)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == fenced
+
+
+async def test_fenced_whole_cv_card_holds_no_fence_lines(
+    client: httpx.AsyncClient, setup: dict[str, str]
+) -> None:
+    fenced = {"op": "replace_all", "after": f"```markdown\n{NEW_CV}\n```"}
+    events, _ = await _send(client, setup, _chunk("Done."), *_call_chunks(0, fenced))
+
+    (card,) = _cards(events)
+    assert card["after_text"] == NEW_CV
+    (accepted,) = [card]
+    assert (await _decide(client, setup, accepted["id"])).status_code == 200
+    assert "```" not in (await _cv_content(client, setup))["content"]

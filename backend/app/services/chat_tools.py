@@ -246,6 +246,7 @@ class _ProposeCvEditArgs(BaseModel):
                         "insert_anchor", "insert after_line needs an anchor"
                     )
             case "replace_all":
+                self.after = _unfenced(self.after)
                 if not _has_text(self.after):
                     raise PydanticCustomError(
                         "replace_all_fields", "replace_all needs the whole CV in after"
@@ -265,6 +266,32 @@ class _ProposeCvEditArgs(BaseModel):
 # cut-off scrap) out. A plain-text CV may be replaced by plain text: the CV
 # page and the export already handle that CV.
 _MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,2}[ \t]+\S", re.MULTILINE)
+
+
+# A whole CV wrapped in one Markdown code fence: "```" or "```markdown" /
+# "```md" alone on the first line and "```" alone on the last.
+_FENCE_OPEN = re.compile(r"```[ \t]*(?:markdown|md)?[ \t]*", re.IGNORECASE)
+
+
+def _unfenced(after: str | None) -> str | None:
+    """`after` without the one code fence the model wrapped the CV in.
+
+    Only a single wrapping fence goes: with another fence line inside, the
+    text is left as it is (cutting the outer lines would break the inner
+    fences). The fence lines never land in the CV.
+    """
+    if after is None:
+        return None
+    text = after.strip()
+    first_end, last_start = text.find("\n"), text.rfind("\n")
+    if first_end == -1 or not _FENCE_OPEN.fullmatch(text[:first_end].strip()):
+        return after
+    if text[last_start + 1 :].strip() != "```":
+        return after
+    body = text[first_end + 1 : last_start].removesuffix("\r")
+    if any(line.lstrip().startswith("```") for line in body.split("\n")):
+        return after
+    return body
 
 
 def _needs_heading(info: ValidationInfo) -> bool:
