@@ -544,3 +544,48 @@ async def test_plain_cv_gets_a_plain_whole_cv_card(
     assert card["after_text"] == PLAIN_AFTER
     assert card["warning"] is None
     assert MALFORMED_CALL_NOTE not in _tokens(events)
+
+
+# ---------------------------------------------------------------------------
+# Retry nudge after a shape rejection
+# ---------------------------------------------------------------------------
+
+_SHAPE_FIX = 'a "# Name" line'
+
+
+def test_shape_rejection_nudge_says_what_to_fix() -> None:
+    rejection = check_propose_cv_edit(
+        "propose_cv_edit", json.dumps(_PLAIN_WHOLE), cv=CV_TEXT
+    )
+    assert isinstance(rejection, CallRejection)
+
+    nudge = parse_retry_nudge([rejection])
+
+    assert _SHAPE_FIX in nudge
+    assert '"## Section" headings' in nudge
+    assert "code fence" in nudge
+    # Never the model's text.
+    assert "PROFILE" not in nudge
+
+
+def test_other_rejections_get_no_shape_line() -> None:
+    bad = check_propose_cv_edit("propose_cv_edit", json.dumps({"op": "replace"}))
+    assert isinstance(bad, CallRejection)
+    assert _SHAPE_FIX not in parse_retry_nudge([bad])
+    assert _SHAPE_FIX not in parse_retry_nudge([])
+
+
+async def test_chat_retry_after_a_shape_rejection_carries_the_shape_line(
+    client: httpx.AsyncClient, setup: dict[str, str]
+) -> None:
+    plain = [_chunk("Tailored."), *_call_chunks(0, _PLAIN_WHOLE)]
+    fake = _SequenceGroq(plain, [_chunk("Tailored."), *_call_chunks(0, _WHOLE)])
+
+    events = await _send_seq(client, setup, fake, "tailor the whole CV")
+
+    assert len(fake.calls) == 2
+    nudge = fake.calls[1]["messages"][-1]
+    assert nudge["role"] == "system"
+    assert _SHAPE_FIX in nudge["content"]
+    (card,) = _cards(events)
+    assert card["after_text"] == NEW_CV

@@ -310,6 +310,14 @@ class CallRejection:
     reason: RejectReason
     log_fields: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def is_replace_all_shape(self) -> bool:
+        """A replace_all rejected for not being in the CV Markdown shape."""
+        return self.reason == "invalid_args" and any(
+            e.get("type") == "replace_all_shape"
+            for e in self.log_fields.get("errors", [])
+        )
+
     def summary(self) -> str:
         """A short, value-free line for the model's retry nudge."""
         match self.reason:

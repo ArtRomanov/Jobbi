@@ -298,6 +298,16 @@ def retry_nudge(rejection: str) -> str:
     return _RETRY_NUDGE.format(error=rejection)
 
 
+# Added to the parse retry only when a replace_all lacked the CV Markdown
+# shape: the generic "invalid arguments" line does not say how to fix it.
+SHAPE_RETRY_LINE = (
+    "\nYour replace_all is not in the CV Markdown shape. Write the whole CV "
+    'again in `after` with a "# Name" line on top and "## Section" headings '
+    "for its sections (the Markdown shape of the structure rules), keeping "
+    "all its content, and do not wrap it in a code fence."
+)
+
+
 def parse_retry_nudge(rejections: Sequence[CallRejection]) -> str:
     """The retry nudge when our parser rejected every call of the reply.
 
@@ -305,7 +315,10 @@ def parse_retry_nudge(rejections: Sequence[CallRejection]) -> str:
     never the model's argument values.
     """
     lines = [f"call {i}: {r.summary()}" for i, r in enumerate(rejections, 1)]
-    return retry_nudge("; ".join(lines))
+    nudge = retry_nudge("; ".join(lines))
+    if any(r.is_replace_all_shape for r in rejections):
+        nudge += SHAPE_RETRY_LINE
+    return nudge
 
 
 def drop_unsupported_edits(
