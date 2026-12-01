@@ -268,9 +268,12 @@ class _ProposeCvEditArgs(BaseModel):
 _MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,2}[ \t]+\S", re.MULTILINE)
 
 
-# A whole CV wrapped in one Markdown code fence: "```" or "```markdown" /
-# "```md" alone on the first line and "```" alone on the last.
-_FENCE_OPEN = re.compile(r"```[ \t]*(?:markdown|md)?[ \t]*", re.IGNORECASE)
+# A whole CV wrapped in one Markdown code fence: "```", optionally tagged as
+# Markdown or text ("```markdown", "```text", ...), alone on the first line
+# and "```" alone on the last.
+_FENCE_OPEN = re.compile(
+    r"```[ \t]*(?:markdown|md|text|plaintext|txt)?[ \t]*", re.IGNORECASE
+)
 
 
 def _unfenced(after: str | None) -> str | None:

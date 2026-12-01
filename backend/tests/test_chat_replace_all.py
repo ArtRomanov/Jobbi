@@ -688,3 +688,22 @@ async def test_fenced_whole_cv_card_holds_no_fence_lines(
     (accepted,) = [card]
     assert (await _decide(client, setup, accepted["id"])).status_code == 200
     assert "```" not in (await _cv_content(client, setup))["content"]
+
+
+@pytest.mark.parametrize("tag", ["text", "plaintext", "txt", "TEXT"])
+def test_a_plain_cv_in_a_text_fence_is_unfenced(tag: str) -> None:
+    """A plain CV is likelier to come back in a ```text fence than in a
+    ```markdown one; its fence lines must not land in the CV either."""
+    after = f"```{tag}\n{PLAIN_AFTER}\n```"
+    args = json.dumps({"op": "replace_all", "after": after})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == PLAIN_AFTER
+
+
+def test_a_fence_opener_with_more_than_a_tag_is_not_unfenced() -> None:
+    after = f"```python print(1)\n{PLAIN_AFTER}\n```"
+    args = json.dumps({"op": "replace_all", "after": after})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == after
