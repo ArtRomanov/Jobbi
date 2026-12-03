@@ -68,6 +68,14 @@ from app.services.llm_stream import (
     LlmRequestTooLargeError,
     LlmToolCall,
 )
+from app.services.whole_cv_check import (
+    check_whole_cv,
+    length_warning,
+    strip_spurious_markup,
+    whole_cv_retry_nudge,
+    whole_cv_summary,
+    whole_edit,
+)
 
 logger = structlog.get_logger()
 
@@ -729,6 +737,23 @@ def _all_unplaced(outcome: _CallOutcome) -> bool:
     return outcome.unplaced > 0 and not outcome.edits and not outcome.left_out
 
 
+def _finish_whole_edit(cv: str, edit: CvEdit, language: Language) -> CvEdit:
+    """A whole-CV edit as it goes on the card; any other edit as it is.
+
+    Markers the model added to wrapped lines (still there after its retry)
+    are taken out again: only those lines change, back to their CV text, so
+    no word is added or lost. A CV still over the 2-page budget keeps its
+    card, with a warning after any structure warning.
+    """
+    if edit.op != "replace_all":
+        return edit
+    after = strip_spurious_markup(cv, edit.after_text)
+    if after != edit.after_text:
+        logger.info("chat_whole_cv_markup_repaired")
+    warnings = [w for w in (edit.warning, length_warning(after, language)) if w]
+    return replace(edit, after_text=after, warning=" ".join(warnings) or None)
+
+
 def _rejection(calls: list[LlmToolCall]) -> str | None:
     return next((c.rejected for c in calls if c.rejected is not None), None)
 
@@ -741,7 +766,8 @@ async def stream_chat_response(
     """Save the user message, stream the reply, then store its CV cards.
 
     Yields text chunks, at most one `ReplyText` (the fact guard marked an item
-    of the text already streamed), then exactly one `CardsReady` (possibly
+    of the text already streamed, or the server wrote the text of a whole-CV
+    card the model sent without any), then exactly one `CardsReady` (possibly
     empty) once the assistant message and its cards are saved. The model gets the
     `propose_cv_edit` tool only when the application has a CV linked (and
     owned by the same user).
@@ -963,6 +989,54 @@ async def _stream_reply(
                     left_out=retried.left_out,
                     unplaced=retried.unplaced,
                 )
+    whole = whole_edit(outcome.edits)
+    if cv is not None and whole is not None:
+        check = check_whole_cv(cv.content, whole.after_text)
+        if check.needs_retry:
+            # The whole CV adds markers to wrapped lines (they would become
+            # stray bullets) or is over the 2-page budget. One retry, never
+            # more, told what to fix; it reuses the trimmed messages and is
+            # skipped if it would not fit. The first card stands unless the
+            # retry brings back a usable whole CV; what is still wrong after
+            # it is fixed or flagged below (`_finish_whole_edit`).
+            reply = "".join(full_response).strip()
+            nudge = whole_cv_retry_nudge(check)
+            estimate, build = _second_build(turn, fit, reply, nudge)
+            if estimate > (budget := turn.budget()):
+                logger.info(
+                    "chat_whole_cv_retry_skipped",
+                    estimated_tokens=estimate,
+                    budget=budget,
+                )
+            else:
+                logger.info(
+                    "chat_whole_cv_retry",
+                    spurious_lines=check.spurious_lines,
+                    chars=check.chars,
+                )
+                whole_calls: list[LlmToolCall] = []
+                async for chunk in _stream_second_call(
+                    turn,
+                    build,
+                    has_text=bool(full_response),
+                    tool_choice="required",
+                    calls=whole_calls,
+                    event="chat_whole_cv_retry_failed",
+                ):
+                    full_response.append(chunk)
+                    yield chunk
+                retried = _call_outcome(
+                    whole_calls, cv, user_texts=user_texts, job_post=job_post
+                )
+                if whole_edit(retried.edits) is not None:
+                    outcome = _CallOutcome(
+                        edits=retried.edits,
+                        rejected=outcome.rejected or retried.rejected,
+                        failed=outcome.failed + retried.failed,
+                        shape_failed=outcome.shape_failed + retried.shape_failed,
+                        left_out=outcome.left_out,
+                        unplaced=outcome.unplaced + retried.unplaced,
+                    )
     if cv is not None and outcome.edits:
         problems = structure_problems(cv.content, outcome.edits, user_content)
         if any(problems):
@@ -1011,6 +1085,10 @@ async def _stream_reply(
                         cv.content, outcome.edits, user_content
                     )
             outcome.edits = with_structure_warnings(outcome.edits, problems, language)
+    if cv is not None:
+        outcome.edits = [
+            _finish_whole_edit(cv.content, e, language) for e in outcome.edits
+        ]
     edits, left_out = outcome.edits, outcome.left_out
     notes = (
         [REJECTED_CALLS_NOTE[language]] * outcome.rejected
@@ -1020,13 +1098,20 @@ async def _stream_reply(
         + [unsupported_names_note(names, language) for names in left_out]
     )
     streamed = "".join(full_response)
+    filled = False
+    if cv is not None and not streamed.strip() and (whole := whole_edit(edits)):
+        # A whole-CV card with no reply text left the user guessing what
+        # changed (and unanswered): the server writes the summary instead.
+        streamed = whole_cv_summary(cv.content, whole.after_text, language)
+        filled = True
     marked = mark_left_out_items(streamed, left_out, language)
     note = ""
     if notes:
         # Each failed or left-out call becomes one line under the reply.
         note = ("\n\n" if streamed else "") + "\n".join(notes)
-    if marked != streamed:
-        # The text on screen announced a left-out edit: replace it as a whole.
+    if marked != streamed or filled:
+        # The text on screen announced a left-out edit, or was empty (or only
+        # whitespace) before the server's summary: replace it as a whole.
         yield ReplyText(text=marked + note)
     elif note:
         yield note
