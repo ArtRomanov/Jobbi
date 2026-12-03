@@ -64,6 +64,13 @@ def _heading_text(raw: str) -> str:
     return text.strip()
 
 
+def heading_level_and_text(line: str) -> tuple[int, str] | None:
+    """(level, text) of a Markdown heading line; None for any other line."""
+    if heading := _HEADING.match(line):
+        return len(heading.group(1)), _heading_text(heading.group(2))
+    return None
+
+
 def read_outline(cv: str) -> CvOutline:
     header: str | None = None
     sections: list[str] = []
