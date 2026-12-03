@@ -269,7 +269,10 @@ def test_no_structure_rules_without_a_cv() -> None:
 # for_the_chat`). Raised from 1 600 for edit rules 5 (non-edit requests
 # answered in the text) and 10 (replace_all), backlog #34. Raised from 1 650
 # when rule 1 started choosing replace_all vs patches by scope (~+35 tokens).
-FIXED_PROMPT_TOKEN_CAP = 1_675
+# Raised from 1 675 for tailoring depth (rule 1), a non-empty replace_all
+# reply (rule 5), the 2-page whole-CV budget (rule 10) and answering "is that
+# it?" (rule 11): ~+160 tokens.
+FIXED_PROMPT_TOKEN_CAP = 1_830
 
 
 def test_fixed_prompt_part_stays_under_its_cap() -> None:

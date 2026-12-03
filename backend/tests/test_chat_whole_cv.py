@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
+from app.services.groq_client import build_system_prompt
 from app.services.whole_cv_check import WHOLE_CV_MAX_CHARS
 from tests.test_chat_cards import (
     APPS,
@@ -253,3 +254,59 @@ async def test_the_length_warning_follows_a_structure_warning(
     (card,) = _cards(events)
     assert card["warning"].startswith("This change removes the Skills section.")
     assert "characters" in card["warning"]
+
+
+# ---------------------------------------------------------------------------
+# Prompt rules
+# ---------------------------------------------------------------------------
+
+
+class _App:
+    company_name = "Acme"
+    role_title = "Frontend Engineer"
+    job_url = None
+    status = "applied"
+    notes = None
+
+
+class _Cv:
+    content = CV
+
+
+def _prompt() -> str:
+    return build_system_prompt(_App(), _Cv())  # type: ignore[arg-type]
+
+
+def test_prompt_says_the_whole_cv_fits_two_pages() -> None:
+    prompt = _prompt()
+    assert (
+        f"A whole CV (replace_all) must fit 2 A4 pages: at most "
+        f"{WHOLE_CV_MAX_CHARS} characters." in prompt
+    )
+    assert "shortening older roles, merging similar bullets" in prompt
+    assert "dropping repetition; never invent facts" in prompt
+
+
+def test_prompt_says_how_deep_tailoring_goes() -> None:
+    prompt = _prompt()
+    assert "Tailoring to a job reshapes the summary and the order and emphasis" in (
+        prompt
+    )
+    assert "with facts already in the CV" in prompt
+    assert "not only the points an earlier review named" in prompt
+    # The fact guard's rule is still there.
+    assert "never add a skill or experience from the job post" in prompt
+
+
+def test_prompt_answers_is_that_it_in_the_text() -> None:
+    prompt = _prompt()
+    assert '("is that it?", "more?"), answer in your reply text' in prompt
+    assert "Propose more edits only if there are real ones." in prompt
+
+
+def test_prompt_never_leaves_a_whole_cv_reply_empty() -> None:
+    prompt = _prompt()
+    assert "(replace_all: one line per changed section; never leave the text" in (
+        prompt
+    )
+    assert "later.A request" not in prompt

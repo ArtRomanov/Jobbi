@@ -184,12 +184,12 @@ def test_prompt_picks_replace_all_by_scope_not_by_wording() -> None:
     assert "when unsure, use replace_all" in rule_1
     # The old patch-first push and the separate replace_all rule are gone.
     assert "several calls in one reply are normal" not in prompt
-    assert "\n10. " not in prompt
+    assert "10. To apply a whole draft" not in prompt
 
 
 def test_reply_text_rule_covers_replace_all() -> None:
     prompt = build_system_prompt(_App(), _Cv())  # type: ignore[arg-type]
-    assert "(replace_all: one line per changed section)" in prompt
+    assert "(replace_all: one line per changed section;" in prompt
 
 
 # ---------------------------------------------------------------------------
