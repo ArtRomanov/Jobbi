@@ -62,12 +62,27 @@ def _is_continuation(lines: Sequence[str], i: int) -> bool:
     return bool(line) and line[0].islower() and _MARKUP_PREFIX.match(lines[i]) is None
 
 
-# The user asked for bullets or a list: markers on wrapped lines are then
-# what they want (EN/RU; "list the changes" alone does not count).
+# The user asked to turn text into bullets or a list: markers on wrapped
+# lines are then what they want. Only conversion phrasing counts, so editing
+# bullets ("make the bullets stronger", "усили пункты") or "list the changes"
+# does not (EN/RU).
+_WITHIN_CLAUSE = r"[^.!?\n]{0,60}?"
 _ASKS_FOR_LIST = re.compile(
-    r"\bbullet\w*|\b(?:as|into|in|to) (?:a |bulleted |numbered )?list\b|"
-    r"\bitemi[sz]\w*|"
-    r"(?<![а-яё])(?:списк|список|пункт|буллет|маркир)[а-яё]*",
+    # EN: "turn / convert / format / make / rewrite / put … into / as / to a
+    # (bulleted / bullet / numbered) list", "… as bullets / bullet points".
+    r"\b(?:turn|convert|format|make|rewrite|put|change|split|break)\w*\b"
+    + _WITHIN_CLAUSE
+    + r"\b(?:into|as|to|in)\s+(?:an?\s+)?(?:bulleted\s+|bullet(?:-point)?\s+|"
+    r"numbered\s+)?(?:list|bullets|bullet[- ]points)\b|"
+    r"\bmake\s+(?:it|them|this|that)\s+bulleted\b|"
+    r"\bbullet[- ]point\s+(?:it|them|this|that)\b|"
+    r"\bitemi[sz]e\w*|"
+    # RU: "списком", "в виде списка", "маркированный", "оформи / распиши /
+    # перепиши … пунктами / по пунктам", "разбей … на пункты".
+    r"(?<![а-яё])списком(?![а-яё])|в виде списка|(?<![а-яё])маркированн[а-яё]*|"
+    r"(?<![а-яё])(?:оформ|распиш|перепиш|разбе|разбит|разбив)[а-яё]*"
+    + _WITHIN_CLAUSE
+    + r"(?:пунктами|по пунктам|на пункты)(?![а-яё])",
     re.IGNORECASE,
 )
 

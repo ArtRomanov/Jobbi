@@ -111,9 +111,18 @@ def test_crlf_cv_repaired_in_an_lf_reply_gets_no_carriage_return() -> None:
     "message",
     [
         "Turn my experience into bullet points",
+        "convert the summary to a bulleted list",
+        "format each role as bullets",
+        "rewrite the projects as a list",
         "make it bulleted",
         "put the projects as a list",
+        "bullet-point it",
+        "itemize the duties",
         "Сделай опыт списком",
+        "оформи опыт в виде списка",
+        "сделай маркированный список",
+        "оформи проекты пунктами",
+        "распиши по пунктам",
         "разбей на пункты",
     ],
 )
@@ -128,7 +137,16 @@ def test_markers_asked_for_by_the_user_are_kept(message: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "message", ["tailor my CV", "list the changes you made", "is that it?"]
+    "message",
+    [
+        "tailor my CV",
+        "list the changes you made",
+        "is that it?",
+        "make the bullets stronger",
+        "rewrite the bullet points",
+        "усили пункты опыта",
+        "исправь пунктуацию",
+    ],
 )
 def test_other_requests_do_not_ask_for_a_list(message: str) -> None:
     assert not asks_for_list(message)
