@@ -1,11 +1,14 @@
 """Whole-CV cards in a chat turn: empty reply text, markers added to wrapped
 lines, the 2-page budget. Fake Groq, no tokens; synthetic CVs only."""
 
+from collections.abc import AsyncIterator
 from typing import Any
 
+import groq
 import httpx
 import pytest
 
+from app.services.chat_tools import WHOLE_CV_RETRY_KEPT_NOTE
 from app.services.groq_client import build_system_prompt
 from app.services.whole_cv_check import WHOLE_CV_MAX_CHARS
 from tests.test_chat_cards import (
@@ -193,6 +196,96 @@ async def test_a_retry_with_no_whole_cv_keeps_the_first_card_repaired(
     assert len(fake.calls) == 2
     (card,) = _cards(events)
     assert card["after_text"] == TAILORED
+    assert _tokens(events).endswith(WHOLE_CV_RETRY_KEPT_NOTE["en"])
+    assert await _saved_reply(client, setup) == (
+        f"Tailored.\n\nSorry.\n\n{WHOLE_CV_RETRY_KEPT_NOTE['en']}"
+    )
+
+
+class _RetryRateLimitedGroq(_SequenceGroq):
+    """The first request is scripted; the retry gets Groq's 429."""
+
+    async def _create(self, **kwargs: Any) -> AsyncIterator[Any]:
+        if self.calls:
+            self.calls.append(kwargs)
+            request = httpx.Request("POST", "http://groq.test")
+            raise groq.RateLimitError(
+                "Rate limit reached",
+                response=httpx.Response(429, request=request),
+                body={"error": {"message": "Rate limit reached"}},
+            )
+        return await super()._create(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("text", "language"), [("tailor it", "en"), ("адаптируй", "ru")]
+)
+async def test_a_rate_limited_retry_keeps_the_first_card_with_a_note(
+    client: httpx.AsyncClient, setup: dict[str, str], text: str, language: str
+) -> None:
+    fake = _RetryRateLimitedGroq(_whole(LONG, "Tailored."))
+
+    events = await _send_seq(client, setup, fake, text)
+
+    assert len(fake.calls) == 2
+    (card,) = _cards(events)
+    assert card["after_text"] == LONG
+    assert card["warning"]  # still over the budget
+    note = WHOLE_CV_RETRY_KEPT_NOTE[language]  # type: ignore[index]
+    assert _tokens(events) == f"Tailored.\n\n{note}"
+    assert await _saved_reply(client, setup) == f"Tailored.\n\n{note}"
+
+
+async def test_a_retry_left_out_by_the_fact_guard_keeps_its_note(
+    client: httpx.AsyncClient, setup: dict[str, str]
+) -> None:
+    invented = TAILORED + "\n- TanStack Query"
+    fake = _SequenceGroq(_whole(LONG, "Tailored."), _whole(invented, "Shortened."))
+
+    events = await _send_seq(client, setup, fake, "tailor it")
+
+    (card,) = _cards(events)
+    assert card["after_text"] == LONG
+    tokens = _tokens(events)
+    assert "it adds TanStack" in tokens  # the fact guard's note
+    assert tokens.endswith(WHOLE_CV_RETRY_KEPT_NOTE["en"])
+
+
+async def test_a_usable_retry_gets_no_kept_note(
+    client: httpx.AsyncClient, setup: dict[str, str]
+) -> None:
+    fake = _SequenceGroq(_whole(LONG, "Tailored."), _whole(TAILORED, "Shortened."))
+
+    events = await _send_seq(client, setup, fake, "tailor it")
+
+    assert WHOLE_CV_RETRY_KEPT_NOTE["en"] not in _tokens(events)
+
+
+async def test_markers_asked_for_get_no_retry_and_stay(
+    client: httpx.AsyncClient, setup: dict[str, str]
+) -> None:
+    fake = _SequenceGroq(_whole(MARKED, "Bulleted."))
+
+    events = await _send_seq(client, setup, fake, "turn the experience into bullets")
+
+    assert len(fake.calls) == 1
+    assert _cards(events)[0]["after_text"] == MARKED
+
+
+async def test_a_stray_heading_marker_is_stripped_before_the_structure_check(
+    client: httpx.AsyncClient, setup: dict[str, str]
+) -> None:
+    """A "## " added to a wrapped line is no new section: dropping Skills
+    reads as a removal, not as a rename to that line."""
+    no_skills = TAILORED.replace("\n\n## Skills\n- React\n- TypeScript", "")
+    stray = no_skills.replace(WRAPPED_LINE, "## " + WRAPPED_LINE)
+    fake = _SequenceGroq(_whole(stray, "Tailored."))
+
+    events = await _send_seq(client, setup, fake, "tailor it")
+
+    (card,) = _cards(events)
+    assert card["after_text"] == no_skills
+    assert card["warning"] == "This change removes the Skills section."
 
 
 async def test_a_clean_whole_cv_within_budget_gets_no_retry(

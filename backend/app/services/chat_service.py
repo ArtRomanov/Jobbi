@@ -48,6 +48,7 @@ from app.services.chat_tools import (
     PASSAGE_NOT_FOUND_NOTE,
     PROPOSE_CV_EDIT_TOOL,
     REJECTED_CALLS_NOTE,
+    WHOLE_CV_RETRY_KEPT_NOTE,
     WHOLE_CV_SHAPE_NOTE,
     CallRejection,
     CvEdit,
@@ -737,21 +738,38 @@ def _all_unplaced(outcome: _CallOutcome) -> bool:
     return outcome.unplaced > 0 and not outcome.edits and not outcome.left_out
 
 
-def _finish_whole_edit(cv: str, edit: CvEdit, language: Language) -> CvEdit:
-    """A whole-CV edit as it goes on the card; any other edit as it is.
+def _strip_whole_markup(
+    cv: str, edits: Sequence[CvEdit], user_message: str
+) -> list[CvEdit]:
+    """The edits, a whole-CV edit without the markers it added to wrapped lines.
 
-    Markers the model added to wrapped lines (still there after its retry)
-    are taken out again: only those lines change, back to their CV text, so
-    no word is added or lost. A CV still over the 2-page budget keeps its
-    card, with a warning after any structure warning.
+    Markers still there after the retry are taken out: only those lines
+    change, back to their CV text, so no word is added or lost. Done before
+    the structure check, so a stray "## " is never read as a section. Kept
+    when the user asked for bullets or a list.
     """
+    stripped: list[CvEdit] = []
+    for edit in edits:
+        if edit.op == "replace_all":
+            after = strip_spurious_markup(
+                cv, edit.after_text, user_message=user_message
+            )
+            if after != edit.after_text:
+                logger.info("chat_whole_cv_markup_repaired")
+                edit = replace(edit, after_text=after)
+        stripped.append(edit)
+    return stripped
+
+
+def _with_length_warning(edit: CvEdit, language: Language) -> CvEdit:
+    """A whole CV still over the 2-page budget keeps its card, with a warning
+    after any structure warning; any other edit as it is."""
     if edit.op != "replace_all":
         return edit
-    after = strip_spurious_markup(cv, edit.after_text)
-    if after != edit.after_text:
-        logger.info("chat_whole_cv_markup_repaired")
-    warnings = [w for w in (edit.warning, length_warning(after, language)) if w]
-    return replace(edit, after_text=after, warning=" ".join(warnings) or None)
+    warnings = [
+        w for w in (edit.warning, length_warning(edit.after_text, language)) if w
+    ]
+    return replace(edit, warning=" ".join(warnings) or None)
 
 
 def _rejection(calls: list[LlmToolCall]) -> str | None:
@@ -990,15 +1008,17 @@ async def _stream_reply(
                     unplaced=retried.unplaced,
                 )
     whole = whole_edit(outcome.edits)
+    # The whole-CV retry ran but brought back no usable whole CV.
+    whole_retry_kept = False
     if cv is not None and whole is not None:
-        check = check_whole_cv(cv.content, whole.after_text)
+        check = check_whole_cv(cv.content, whole.after_text, user_message=user_content)
         if check.needs_retry:
             # The whole CV adds markers to wrapped lines (they would become
             # stray bullets) or is over the 2-page budget. One retry, never
             # more, told what to fix; it reuses the trimmed messages and is
             # skipped if it would not fit. The first card stands unless the
-            # retry brings back a usable whole CV; what is still wrong after
-            # it is fixed or flagged below (`_finish_whole_edit`).
+            # retry brings back a usable whole CV (else a note says so); what
+            # is still wrong after it is fixed or flagged below.
             reply = "".join(full_response).strip()
             nudge = whole_cv_retry_nudge(check)
             estimate, build = _second_build(turn, fit, reply, nudge)
@@ -1037,6 +1057,15 @@ async def _stream_reply(
                         left_out=outcome.left_out,
                         unplaced=outcome.unplaced + retried.unplaced,
                     )
+                else:
+                    # The retry's text is already on screen: say the card is
+                    # the earlier one, and keep what the fact guard left out.
+                    whole_retry_kept = True
+                    outcome.left_out += [
+                        n for n in retried.left_out if n not in outcome.left_out
+                    ]
+    if cv is not None:
+        outcome.edits = _strip_whole_markup(cv.content, outcome.edits, user_content)
     if cv is not None and outcome.edits:
         problems = structure_problems(cv.content, outcome.edits, user_content)
         if any(problems):
@@ -1074,7 +1103,9 @@ async def _stream_reply(
                     left_out = [*outcome.left_out]
                     left_out += [n for n in repaired.left_out if n not in left_out]
                     outcome = _CallOutcome(
-                        edits=repaired.edits,
+                        edits=_strip_whole_markup(
+                            cv.content, repaired.edits, user_content
+                        ),
                         rejected=outcome.rejected or repaired.rejected,
                         failed=outcome.failed + repaired.failed,
                         shape_failed=outcome.shape_failed + repaired.shape_failed,
@@ -1086,9 +1117,7 @@ async def _stream_reply(
                     )
             outcome.edits = with_structure_warnings(outcome.edits, problems, language)
     if cv is not None:
-        outcome.edits = [
-            _finish_whole_edit(cv.content, e, language) for e in outcome.edits
-        ]
+        outcome.edits = [_with_length_warning(e, language) for e in outcome.edits]
     edits, left_out = outcome.edits, outcome.left_out
     notes = (
         [REJECTED_CALLS_NOTE[language]] * outcome.rejected
@@ -1096,6 +1125,7 @@ async def _stream_reply(
         + [WHOLE_CV_SHAPE_NOTE[language]] * outcome.shape_failed
         + [PASSAGE_NOT_FOUND_NOTE[language]] * outcome.unplaced
         + [unsupported_names_note(names, language) for names in left_out]
+        + [WHOLE_CV_RETRY_KEPT_NOTE[language]] * whole_retry_kept
     )
     streamed = "".join(full_response)
     filled = False

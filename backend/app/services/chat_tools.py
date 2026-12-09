@@ -66,6 +66,20 @@ WHOLE_CV_SHAPE_NOTE: dict[Language, str] = {
     ),
 }
 
+# The whole-CV retry (markers on wrapped lines, over the 2-page budget)
+# brought back no usable whole CV (rate limit, text only, a call the parser
+# or the fact guard left out): the card shown is the first one.
+WHOLE_CV_RETRY_KEPT_NOTE: dict[Language, str] = {
+    "en": (
+        "Couldn't get a revised version of the whole CV, so the card shows "
+        "the earlier one."
+    ),
+    "ru": (
+        "Не удалось получить исправленную версию всего CV — в карточке "
+        "предыдущий вариант."
+    ),
+}
+
 # Bounds one reply; extra calls are dropped with the malformed note.
 MAX_CARDS_PER_REPLY = 10
 
