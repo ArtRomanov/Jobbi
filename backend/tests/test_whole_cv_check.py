@@ -111,7 +111,7 @@ def test_cyrillic_continuation_is_caught() -> None:
 
 def test_budget_is_two_pages() -> None:
     assert MAX_CV_PAGES == 2
-    assert 5_000 <= WHOLE_CV_MAX_CHARS <= 7_000
+    assert 8_500 <= WHOLE_CV_MAX_CHARS <= 10_000
 
 
 def test_check_flags_length_and_markers() -> None:
@@ -128,8 +128,10 @@ def test_retry_nudge_names_only_what_is_wrong() -> None:
     )
     assert "markers" in marked and "characters" not in marked
 
-    long = whole_cv_retry_nudge(check_whole_cv("", "x" * 7_001))
-    assert f"7001 characters; the whole CV must be at most {WHOLE_CV_MAX_CHARS}" in long
+    long = whole_cv_retry_nudge(check_whole_cv("", "x" * 10_001))
+    assert (
+        f"10001 characters; the whole CV must be at most {WHOLE_CV_MAX_CHARS}" in long
+    )
     assert "Never invent facts" in long and "markers" not in long
     assert "ONE replace_all" in long
 

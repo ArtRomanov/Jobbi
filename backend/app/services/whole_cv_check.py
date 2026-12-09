@@ -24,17 +24,17 @@ from app.services.cv_structure import heading_level_and_text
 
 MAX_CV_PAGES = 2
 # Characters of CV text that fit MAX_CV_PAGES A4 pages in the "Export PDF"
-# renderer (frontend `features/cv-pdf`: @react-pdf, Noto Sans 10 pt, line
-# height 1.4, 40/44 pt margins). Measured 2026-12 by rendering CVs through
-# that same document component and growing each text line by line until it
-# took a third page: Markdown CVs in the structure rules' shape (header,
-# summary, skills, 5-10 roles of "- **Action:** result. **Scope:** …"
-# bullets) fit 2 pages at 6 667-7 827 characters (3 300-3 900 a page); a
-# hard-wrapped plain-text CV at 6 989. CVs with a heading over every few
-# bullets fit less (5 200-5 800). The budget sits about 10% under the
-# smallest typical 2-page fit; the card's page-count badge (frontend) renders
-# the real thing.
-WHOLE_CV_MAX_CHARS = 6_000
+# renderer (frontend `features/cv-pdf`: @react-pdf, Noto Sans 9.5 pt, line
+# height 1.15, 12 mm margins). Measured 2026-12 by rendering CVs through that
+# same document component and growing each text line by line until it took
+# a third page: Markdown CVs in the structure rules' shape (header, summary,
+# skills, 7-14 roles of "- **Action:** result. **Scope:** …" bullets) fit 2
+# pages at 10 110-11 096 characters (about 5 000-5 500 a page); a hard-wrapped
+# plain-text CV at 10 282 (that 15 228-character CV renders to 3 pages). The
+# budget sits about 10% under the smallest 2-page fit; the card's page-count
+# badge (frontend) renders the real thing. Re-measure when the PDF layout
+# changes.
+WHOLE_CV_MAX_CHARS = 9_000
 
 # Markers a line may open with: bullets, headings, a quote mark.
 _MARKUP_PREFIX = re.compile(r"^[ \t]*(?:(?:[-*+•]|#{1,6}|>)[ \t]+)+")
