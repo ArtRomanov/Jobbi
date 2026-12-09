@@ -10,31 +10,35 @@ export interface CvTextDocumentProps {
   content: string;
 }
 
+// Dense on purpose: a ~15k-character CV fits about 3 A4 pages, like a CV
+// made in a word processor. 34 pt = 12 mm margins, 9.5 pt body at 1.15 line
+// height. The backend's 2-page budget (`WHOLE_CV_MAX_CHARS`) is measured on
+// this layout: change them together.
 const styles = StyleSheet.create({
   page: {
-    paddingVertical: 40,
-    paddingHorizontal: 44,
+    paddingVertical: 34,
+    paddingHorizontal: 34,
     fontFamily: CV_PDF_FONT_FAMILY,
-    fontSize: 10,
-    lineHeight: 1.4,
+    fontSize: 9.5,
+    lineHeight: 1.15,
     color: colors.textPrimary,
   },
-  heading1: { fontSize: 20, fontWeight: 700, marginBottom: 6 },
+  heading1: { fontSize: 17, fontWeight: 700, marginBottom: 4 },
   heading2: {
-    fontSize: 13,
+    fontSize: 11.5,
     fontWeight: 700,
     color: colors.primary,
-    marginTop: 12,
-    marginBottom: 4,
+    marginTop: 8,
+    marginBottom: 3,
   },
-  heading3: { fontSize: 11, fontWeight: 700, marginTop: 8, marginBottom: 2 },
-  heading4: { fontSize: 10, fontWeight: 700, marginTop: 6, marginBottom: 2 },
-  paragraph: { marginBottom: 5 },
-  list: { marginBottom: 5 },
+  heading3: { fontSize: 10.5, fontWeight: 700, marginTop: 6, marginBottom: 1 },
+  heading4: { fontSize: 9.5, fontWeight: 700, marginTop: 4, marginBottom: 1 },
+  paragraph: { marginBottom: 2 },
+  list: { marginBottom: 2 },
   listItem: { flexDirection: "row" },
-  listMarker: { width: 16 },
+  listMarker: { width: 12 },
   listContent: { flex: 1 },
-  listParagraph: { marginBottom: 1 },
+  listParagraph: { marginBottom: 0.5 },
   strong: { fontWeight: 700 },
   em: { fontStyle: "italic" },
   link: { color: colors.primary, textDecoration: "none" },
