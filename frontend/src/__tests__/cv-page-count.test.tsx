@@ -177,6 +177,21 @@ describe("countCvPdfPages queue and cache", () => {
     expect(await countCvPdfPages("# C\nskipped")).toBe(2);
   });
 
+  it("asks again with a fresh request when the cached one was cancelled", async () => {
+    const { countCvPdfPages } = await import("@/features/cv-pdf");
+    const controller = new AbortController();
+    const first = countCvPdfPages("# E\nfirst");
+    const cancelled = countCvPdfPages("# E\nremounted", controller.signal);
+    controller.abort();
+    // The card mounts again before the queue reached the cancelled render.
+    const fresh = countCvPdfPages("# E\nremounted");
+
+    expect(fresh).not.toBe(cancelled);
+    await expect(cancelled).rejects.toThrow("Page count skipped");
+    expect(await first).toBe(2);
+    expect(await fresh).toBe(2);
+  });
+
   it("a failed render never drops a newer entry for the same text", async () => {
     const { countCvPdfPages } = await import("@/features/cv-pdf");
     pdfMock.failNext = 1;
