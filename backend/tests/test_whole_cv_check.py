@@ -5,6 +5,7 @@ import pytest
 from app.services.whole_cv_check import (
     MAX_CV_PAGES,
     WHOLE_CV_MAX_CHARS,
+    asks_for_list,
     check_whole_cv,
     length_warning,
     spurious_markup_lines,
@@ -93,6 +94,44 @@ def test_crlf_cv_keeps_its_line_endings_when_repaired() -> None:
     after = cv.replace(line, "* " + line)
 
     assert strip_spurious_markup(cv, after) == cv
+
+
+def test_crlf_cv_repaired_in_an_lf_reply_gets_no_carriage_return() -> None:
+    cv = WRAPPED_CV.replace("\n", "\r\n")
+    line = "a worker's profile, history and shifts by day with approve actions."
+    after = WRAPPED_CV.replace(line, "* " + line)  # the model answered in LF
+
+    fixed = strip_spurious_markup(cv, after)
+
+    assert "\r" not in fixed
+    assert fixed == WRAPPED_CV
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Turn my experience into bullet points",
+        "make it bulleted",
+        "put the projects as a list",
+        "Сделай опыт списком",
+        "разбей на пункты",
+    ],
+)
+def test_markers_asked_for_by_the_user_are_kept(message: str) -> None:
+    line = "a worker's profile, history and shifts by day with approve actions."
+    after = _with_line(WRAPPED_CV, line, "- " + line)
+
+    assert asks_for_list(message)
+    assert spurious_markup_lines(WRAPPED_CV, after, user_message=message) == []
+    assert strip_spurious_markup(WRAPPED_CV, after, user_message=message) == after
+    assert check_whole_cv(WRAPPED_CV, after, user_message=message).spurious_lines == 0
+
+
+@pytest.mark.parametrize(
+    "message", ["tailor my CV", "list the changes you made", "is that it?"]
+)
+def test_other_requests_do_not_ask_for_a_list(message: str) -> None:
+    assert not asks_for_list(message)
 
 
 def test_cyrillic_continuation_is_caught() -> None:
@@ -207,3 +246,13 @@ def test_summary_in_russian_names_sections() -> None:
     assert whole_cv_summary(MD_CV, after, "ru") == (
         "Предложил новую версию всего CV (см. карточку ниже). Изменено: Experience."
     )
+
+
+def test_summary_tells_equal_headings_apart() -> None:
+    cv = "# A\n\n## Projects\n- One\n\n## Projects\n- Two\n"
+    after = cv.replace("- Two", "- Two, faster")
+
+    summary = whole_cv_summary(cv, after, "en")
+
+    assert summary.endswith("Changed: Projects.")
+    assert "reordered" not in summary

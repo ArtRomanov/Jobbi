@@ -62,6 +62,21 @@ def _is_continuation(lines: Sequence[str], i: int) -> bool:
     return bool(line) and line[0].islower() and _MARKUP_PREFIX.match(lines[i]) is None
 
 
+# The user asked for bullets or a list: markers on wrapped lines are then
+# what they want (EN/RU; "list the changes" alone does not count).
+_ASKS_FOR_LIST = re.compile(
+    r"\bbullet\w*|\b(?:as|into|in|to) (?:a |bulleted |numbered )?list\b|"
+    r"\bitemi[sz]\w*|"
+    r"(?<![а-яё])(?:списк|список|пункт|буллет|маркир)[а-яё]*",
+    re.IGNORECASE,
+)
+
+
+def asks_for_list(user_message: str) -> bool:
+    """The user's latest message asks for bullets or a list."""
+    return _ASKS_FOR_LIST.search(user_message) is not None
+
+
 def _unmarked(line: str) -> str | None:
     """The line's text without its leading markers; None if it has none."""
     found = _MARKUP_PREFIX.match(line)
@@ -88,24 +103,36 @@ def _spurious_pairs(before: str, after: str) -> list[tuple[int, int]]:
     return pairs
 
 
-def spurious_markup_lines(before: str, after: str) -> list[int]:
+def spurious_markup_lines(
+    before: str, after: str, *, user_message: str = ""
+) -> list[int]:
     """Line numbers (0-based) of `after` that only added a marker to a line
-    continuing a paragraph or bullet of `before`."""
+    continuing a paragraph or bullet of `before`.
+
+    None when the user's latest message asked for bullets or a list.
+    """
+    if asks_for_list(user_message):
+        return []
     return [j for j, _ in _spurious_pairs(before, after)]
 
 
-def strip_spurious_markup(before: str, after: str) -> str:
-    """`after` with each such line put back exactly as it is in `before`.
+def strip_spurious_markup(before: str, after: str, *, user_message: str = "") -> str:
+    """`after` with each such line put back as its text is in `before`.
 
     Only lines whose text is otherwise identical change, so this never adds or
     drops a word: the safest fix when the model's retry repeats the mistake.
+    Each line keeps the line ending of `after` (a CRLF CV's "\\r" does not
+    leak into an LF reply). Nothing changes when the user asked for a list.
     """
+    if asks_for_list(user_message):
+        return after
     pairs = _spurious_pairs(before, after)
     if not pairs:
         return after
     old, new = before.split("\n"), after.split("\n")
     for j, i in pairs:
-        new[j] = old[i]
+        ending = "\r" if new[j].endswith("\r") else ""
+        new[j] = old[i].removesuffix("\r") + ending
     return "\n".join(new)
 
 
@@ -125,10 +152,9 @@ class WholeCvCheck:
         return self.spurious_lines > 0 or self.over_budget
 
 
-def check_whole_cv(before: str, after: str) -> WholeCvCheck:
-    return WholeCvCheck(
-        spurious_lines=len(spurious_markup_lines(before, after)), chars=len(after)
-    )
+def check_whole_cv(before: str, after: str, *, user_message: str = "") -> WholeCvCheck:
+    spurious = spurious_markup_lines(before, after, user_message=user_message)
+    return WholeCvCheck(spurious_lines=len(spurious), chars=len(after))
 
 
 def whole_edit(edits: Sequence[CvEdit]) -> CvEdit | None:
@@ -237,8 +263,20 @@ def _sections(cv: str, header: str) -> list[_Section]:
     return sections
 
 
-def _key(title: str) -> str:
-    return " ".join(title.split()).casefold()
+SectionKey = tuple[str, int]
+
+
+def _keyed(sections: Sequence[_Section]) -> dict[SectionKey, _Section]:
+    """Sections by (heading, case-blind; its occurrence among equal headings),
+    in document order: two "## Projects" sections stay two sections."""
+    seen: dict[str, int] = {}
+    keyed: dict[SectionKey, _Section] = {}
+    for section in sections:
+        title = " ".join(section.title.split()).casefold()
+        index = seen.get(title, 0)
+        seen[title] = index + 1
+        keyed[(title, index)] = section
+    return keyed
 
 
 def _line_counts(before: str, after: str) -> tuple[int, int]:
@@ -258,24 +296,24 @@ def whole_cv_summary(before: str, after: str, language: Language) -> str:
     """A short reply for a whole-CV card the model sent without any text.
 
     With `## ` sections in the new CV: the sections changed, added and
-    removed (matched by heading, case-blind). Without (or with no section
+    removed (matched by heading, case-blind, and by which of equal headings
+    it is). Without (or with no section
     named): the number of changed lines.
     """
     texts = _SUMMARY[language]
     old = _sections(before, texts["header"])
     new = _sections(after, texts["header"])
     has_sections = len(new) > 1
-    old_by_key = {_key(s.title): s for s in old}
-    new_keys = {_key(s.title) for s in new}
+    old_keyed, new_keyed = _keyed(old), _keyed(new)
     changed = [
         s.title
-        for s in new
-        if _key(s.title) in old_by_key and old_by_key[_key(s.title)].body != s.body
+        for k, s in new_keyed.items()
+        if k in old_keyed and old_keyed[k].body != s.body
     ]
-    added = [s.title for s in new if _key(s.title) not in old_by_key]
-    removed = [s.title for s in old if _key(s.title) not in new_keys]
-    common = [k for k in (_key(s.title) for s in new) if k in old_by_key]
-    moved = common != [k for k in (_key(s.title) for s in old) if k in new_keys]
+    added = [s.title for k, s in new_keyed.items() if k not in old_keyed]
+    removed = [s.title for k, s in old_keyed.items() if k not in new_keyed]
+    common = [k for k in new_keyed if k in old_keyed]
+    moved = common != [k for k in old_keyed if k in new_keyed]
 
     parts: list[str] = []
     if has_sections:
