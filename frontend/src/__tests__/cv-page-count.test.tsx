@@ -7,7 +7,7 @@ import { ToastProvider } from "@/shared/ui";
 import { mockChangeCards } from "./mocks/handlers";
 
 // The real react-pdf render is slow in happy-dom: a fake PDF stands in.
-const pdfMock = vi.hoisted(() => ({ pages: 2, fail: false, renders: 0 }));
+const pdfMock = vi.hoisted(() => ({ pages: 2, fail: false, renders: 0, failNext: 0 }));
 vi.mock("@react-pdf/renderer", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@react-pdf/renderer")>();
   return {
@@ -16,6 +16,10 @@ vi.mock("@react-pdf/renderer", async (importOriginal) => {
       toBlob: async () => {
         pdfMock.renders += 1;
         if (pdfMock.fail) throw new Error("render failed");
+        if (pdfMock.failNext > 0) {
+          pdfMock.failNext -= 1;
+          throw new Error("render failed");
+        }
         const body = "/Type /Pages\n" + "/Type /Page\n".repeat(pdfMock.pages);
         return new Blob([body]);
       },
@@ -29,13 +33,21 @@ vi.mock("@/features/cv-pdf/lib/register-cv-fonts", () => ({
 
 const WHOLE = mockChangeCards.replaceAll;
 
-function Harness({ initial }: { initial: ChangeCard }) {
+function Harness({ initial, outdated }: { initial: ChangeCard; outdated?: boolean }) {
   const [card, setCard] = useState<ChangeCard>(initial);
-  return <CvChangeCard applicationId="app-1" card={card} number={1} onCardUpdated={setCard} />;
+  return (
+    <CvChangeCard
+      applicationId="app-1"
+      card={card}
+      number={1}
+      onCardUpdated={setCard}
+      outdated={outdated}
+    />
+  );
 }
 
-function renderCard(counter?: CvPageCounter, card: ChangeCard = WHOLE) {
-  const tree = <Harness initial={card} />;
+function renderCard(counter?: CvPageCounter, card: ChangeCard = WHOLE, outdated = false) {
+  const tree = <Harness initial={card} outdated={outdated} />;
   return render(
     <ToastProvider>
       {counter ? <CvPageCounterProvider counter={counter}>{tree}</CvPageCounterProvider> : tree}
@@ -48,6 +60,7 @@ beforeEach(() => {
   pdfMock.pages = 2;
   pdfMock.fail = false;
   pdfMock.renders = 0;
+  pdfMock.failNext = 0;
 });
 
 describe("getPageCountLabel", () => {
@@ -64,7 +77,7 @@ describe("whole-CV card page count", () => {
     renderCard(counter);
 
     expect(await screen.findByText("2 pages")).toBeInTheDocument();
-    expect(counter).toHaveBeenCalledWith(WHOLE.after_text);
+    expect(counter).toHaveBeenCalledWith(WHOLE.after_text, expect.any(AbortSignal));
   });
 
   it("flags a CV over the 2-page limit", async () => {
@@ -83,6 +96,40 @@ describe("whole-CV card page count", () => {
     renderCard();
     expect(screen.getByText("Whole CV — change 1")).toBeInTheDocument();
     expect(screen.queryByText(/\d pages?/)).not.toBeInTheDocument();
+  });
+
+  it.each(["accepted", "rejected", "stale"] as const)(
+    "does not count pages for a %s card",
+    async (state) => {
+      const counter = vi.fn<CvPageCounter>().mockResolvedValue(2);
+      renderCard(counter, { ...WHOLE, state });
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(counter).not.toHaveBeenCalled();
+      expect(screen.queryByText("2 pages")).not.toBeInTheDocument();
+    },
+  );
+
+  it("does not count pages for an outdated pending card", async () => {
+    const counter = vi.fn<CvPageCounter>().mockResolvedValue(2);
+    renderCard(counter, WHOLE, true);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(counter).not.toHaveBeenCalled();
+  });
+
+  it("aborts its count when the card unmounts", async () => {
+    let signal: AbortSignal | undefined;
+    const counter = vi.fn<CvPageCounter>((_content, s) => {
+      signal = s;
+      return new Promise<number>(() => {});
+    });
+    const { unmount } = renderCard(counter);
+    await waitFor(() => expect(counter).toHaveBeenCalled());
+
+    unmount();
+
+    expect(signal?.aborted).toBe(true);
   });
 
   it("is not shown on a patch card", async () => {
@@ -112,5 +159,38 @@ describe("countCvPdfPages", () => {
     pdfMock.fail = false;
     expect(await countCvPdfPages("# B\nfails once")).toBe(2);
     expect(pdfMock.renders).toBe(2);
+  });
+});
+
+describe("countCvPdfPages queue and cache", () => {
+  it("skips a queued render whose signal was aborted", async () => {
+    const { countCvPdfPages } = await import("@/features/cv-pdf");
+    const controller = new AbortController();
+    const first = countCvPdfPages("# C\nfirst");
+    const skipped = countCvPdfPages("# C\nskipped", controller.signal);
+    controller.abort();
+
+    expect(await first).toBe(2);
+    await expect(skipped).rejects.toThrow("Page count skipped");
+    expect(pdfMock.renders).toBe(1);
+    // Not cached: asked again, it renders.
+    expect(await countCvPdfPages("# C\nskipped")).toBe(2);
+  });
+
+  it("a failed render never drops a newer entry for the same text", async () => {
+    const { countCvPdfPages } = await import("@/features/cv-pdf");
+    pdfMock.failNext = 1;
+    const failing = countCvPdfPages("# D\nsame");
+    // Push the failing entry out of the cache, then ask again: a newer entry.
+    const others = Array.from({ length: 20 }, (_, i) => countCvPdfPages(`# D\nother ${i}`));
+    const newer = countCvPdfPages("# D\nsame");
+
+    await expect(failing).rejects.toThrow("render failed");
+    await Promise.all(others);
+    expect(await newer).toBe(2);
+    const renders = pdfMock.renders;
+
+    expect(await countCvPdfPages("# D\nsame")).toBe(2);
+    expect(pdfMock.renders).toBe(renders); // still cached
   });
 });

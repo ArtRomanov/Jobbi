@@ -32,15 +32,22 @@ async function render(content: string): Promise<number> {
  * How many A4 pages the CV text takes in "Export PDF" (the same document
  * and fonts). react-pdf, the document and the fonts load lazily, renders run
  * one at a time, and the result is cached per text. A failed render rejects
- * and is not cached.
+ * and is not cached. When `signal` is aborted before the render's turn
+ * (the card unmounted), the render is skipped and the promise rejects.
  */
-export function countCvPdfPages(content: string): Promise<number> {
+export function countCvPdfPages(content: string, signal?: AbortSignal): Promise<number> {
   const cached = cache.get(content);
   if (cached) return cached;
-  const result = queue.then(() => render(content));
+  const result = queue.then(() => {
+    if (signal?.aborted) throw new DOMException("Page count skipped", "AbortError");
+    return render(content);
+  });
   queue = result.catch(() => undefined);
   cache.set(content, result);
-  result.catch(() => cache.delete(content));
+  result.catch(() => {
+    // Only this request's own entry: a newer one for the same text stays.
+    if (cache.get(content) === result) cache.delete(content);
+  });
   if (cache.size > MAX_CACHED) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);

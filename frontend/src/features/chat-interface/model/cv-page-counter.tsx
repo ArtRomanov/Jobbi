@@ -1,7 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
-/** Counts the A4 pages a CV text takes in the PDF export. */
-export type CvPageCounter = (content: string) => Promise<number>;
+/**
+ * Counts the A4 pages a CV text takes in the PDF export. An aborted `signal`
+ * lets a count that has not started yet be skipped.
+ */
+export type CvPageCounter = (content: string, signal?: AbortSignal) => Promise<number>;
 
 const CvPageCounterContext = createContext<CvPageCounter | null>(null);
 
@@ -36,16 +39,17 @@ export function useCvPageCount(content: string): CvPageCount {
 
   useEffect(() => {
     if (!counter) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setCount({ status: "loading" });
     const timer = setTimeout(() => {
-      counter(content).then(
-        (pages) => !cancelled && setCount({ status: "done", pages }),
-        () => !cancelled && setCount({ status: "error" }),
+      counter(content, controller.signal).then(
+        (pages) => !controller.signal.aborted && setCount({ status: "done", pages }),
+        () => !controller.signal.aborted && setCount({ status: "error" }),
       );
     }, 0);
     return () => {
-      cancelled = true;
+      // Unmounted (left the chat, card decided): a queued render is skipped.
+      controller.abort();
       clearTimeout(timer);
     };
   }, [counter, content]);

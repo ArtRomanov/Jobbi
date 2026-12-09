@@ -109,7 +109,7 @@ export const CvChangeCard = memo(function CvChangeCard({
           textDecoration: isRejected ? "line-through" : undefined,
         }}
       >
-        <CardBody card={card} />
+        <CardBody card={card} isDecidable={!outdated && card.state === "pending"} />
       </div>
 
       {card.warning ? <CardWarning id={warningId} text={card.warning} /> : null}
