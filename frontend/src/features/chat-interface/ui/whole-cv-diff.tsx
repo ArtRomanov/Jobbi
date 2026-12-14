@@ -1,18 +1,27 @@
 import { useMemo } from "react";
 import { colors } from "@/shared/ui";
 import { buildSectionDiff } from "../lib/build-section-diff";
+import { CvPageCountBadge } from "./cv-page-count-badge";
 import { DiffLinesView } from "./diff-lines-view";
 
 interface WholeCvDiffProps {
   beforeText: string;
   afterText: string;
+  /** Count the new CV's PDF pages (pending cards only: each count is a render). */
+  showPageCount?: boolean;
 }
 
 /**
  * The body of a whole-CV card (`replace_all`): one diff per changed, added or
  * removed `## ` section, and the unchanged sections collapsed at the end.
+ * On top, for a card that can still be decided, how many PDF pages the new CV
+ * takes (when the page gives a counter).
  */
-export function WholeCvDiff({ beforeText, afterText }: WholeCvDiffProps) {
+export function WholeCvDiff({
+  beforeText,
+  afterText,
+  showPageCount = false,
+}: WholeCvDiffProps) {
   const sections = useMemo(
     () => buildSectionDiff(beforeText, afterText),
     [beforeText, afterText],
@@ -22,6 +31,7 @@ export function WholeCvDiff({ beforeText, afterText }: WholeCvDiffProps) {
 
   return (
     <>
+      {showPageCount && <CvPageCountBadge content={afterText} />}
       {changed.length === 0 && (
         <p style={{ margin: 0, color: colors.textMuted }}>No changes to the CV text.</p>
       )}

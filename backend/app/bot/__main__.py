@@ -15,6 +15,7 @@ from telegram.ext import (
     filters,
 )
 
+from app.bot.errors import handle_error
 from app.bot.handlers.cancel import handle_cancel
 from app.bot.handlers.dialog import handle_message, handle_status_callback
 from app.bot.handlers.inbox_forward import CHANNEL_FORWARD
@@ -43,6 +44,7 @@ def build_application() -> Application:
 
     app = Application.builder().token(settings.TELEGRAM_BOT_TOKEN).build()
     add_handlers(app)
+    app.add_error_handler(handle_error)
     register_summary_jobs(app)
     return app
 

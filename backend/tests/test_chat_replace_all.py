@@ -15,10 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_change_card import ChatChangeCard
 from app.services.chat_card_service import card_history_line
-from app.services.chat_service import parse_retry_nudge, retry_nudge
+from app.services.chat_service import (
+    FOLLOW_UP_NUDGE,
+    parse_retry_nudge,
+    retry_nudge,
+)
 from app.services.chat_tools import (
     MALFORMED_CALL_NOTE,
     PROPOSE_CV_EDIT_TOOL,
+    WHOLE_CV_SHAPE_NOTE,
     CallRejection,
     check_propose_cv_edit,
 )
@@ -119,6 +124,18 @@ def test_tool_schema_and_nudges_name_replace_all() -> None:
     assert "replace_all" in op_help["description"]
     assert "replace_all" in retry_nudge("x")
     assert "replace_all" in parse_retry_nudge([])
+    # The no-edit follow-up must not push a whole-CV request into patches.
+    assert "replace_all" in FOLLOW_UP_NUDGE
+
+
+def test_tool_description_follows_the_scope_rule() -> None:
+    """The tool description goes out with every request: it must not tell
+    the model to split a whole-CV request ("tailor it") into patches."""
+    description = PROPOSE_CV_EDIT_TOOL["function"]["description"]
+    assert "Propose ONE edit" not in description
+    assert "call it several times" not in description
+    assert "replace_all" in description
+    assert "one call per place" in description
 
 
 # ---------------------------------------------------------------------------
@@ -143,11 +160,36 @@ def test_prompt_steers_whole_draft_requests_to_replace_all() -> None:
 
     assert 'op "replace_all"' in prompt
     assert "whole draft" in prompt
-    assert "fit N pages" in prompt
+    assert "fitting N pages" in prompt
     # Written in the CV Markdown shape even when the CV is plain text.
     assert "even if the CV block is plain text" in prompt
     # Still never the edited CV as reply text.
     assert "Never write the edited CV out in your reply" in prompt
+
+
+def test_prompt_picks_replace_all_by_scope_not_by_wording() -> None:
+    """Live 2026-11-27: "tailor the CV to the job" got one PROFILE patch.
+    Rule 1 has the model judge how much of the CV changes; the examples
+    illustrate that test, they are not a list of trigger phrases."""
+    prompt = build_system_prompt(_App(), _Cv())  # type: ignore[arg-type]
+    rule_1 = prompt.split("\n1. ", 1)[1].split("\n2. ", 1)[0]
+
+    assert "judge how much of the CV" in rule_1
+    assert 'op "replace_all"' in rule_1
+    assert "tailoring the CV to a job" in rule_1
+    assert "translating" in rule_1
+    assert "spanning several sections" in rule_1
+    assert "one replace, insert or remove call per place" in rule_1
+    assert "not a full list" in rule_1
+    assert "when unsure, use replace_all" in rule_1
+    # The old patch-first push and the separate replace_all rule are gone.
+    assert "several calls in one reply are normal" not in prompt
+    assert "10. To apply a whole draft" not in prompt
+
+
+def test_reply_text_rule_covers_replace_all() -> None:
+    prompt = build_system_prompt(_App(), _Cv())  # type: ignore[arg-type]
+    assert "(replace_all: one line per changed section;" in prompt
 
 
 # ---------------------------------------------------------------------------
@@ -417,3 +459,251 @@ async def test_history_endpoint_returns_the_card(
         f"{APPS}/{setup['app_id']}/chat", headers=_h(setup["token"])
     )
     assert [c["op"] for c in resp.json()[-1]["cards"]] == ["replace_all"]
+
+
+# ---------------------------------------------------------------------------
+# Shape check relative to the CV the card is made against
+# ---------------------------------------------------------------------------
+
+PLAIN_CV = (
+    "JANE DOE\n"
+    "jane@example.com\n"
+    "\n"
+    "PROFILE\n"
+    "SRE, 5 years of production ops.\n"
+    "\n"
+    "SKILLS\n"
+    "Python, Kubernetes"
+)
+PLAIN_AFTER = (
+    "JANE DOE\n"
+    "jane@example.com\n"
+    "\n"
+    "PROFILE\n"
+    "SRE with 5 years of production ops and Kubernetes.\n"
+    "\n"
+    "SKILLS\n"
+    "Kubernetes, Python"
+)
+_PLAIN_WHOLE = {"op": "replace_all", "after": PLAIN_AFTER}
+
+
+def test_plain_cv_may_be_replaced_by_plain_text() -> None:
+    """Live 2026-11-30: a 15k plain-text CV; the model kept the plain shape
+    and both replace_all calls were rejected for having no heading."""
+    edit = check_propose_cv_edit(
+        "propose_cv_edit", json.dumps(_PLAIN_WHOLE), cv=PLAIN_CV
+    )
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == PLAIN_AFTER
+
+
+def test_cv_with_only_entry_headings_counts_as_plain() -> None:
+    cv = "JANE DOE\n\n### SRE — Acme\nOps."
+    edit = check_propose_cv_edit("propose_cv_edit", json.dumps(_PLAIN_WHOLE), cv=cv)
+    assert not isinstance(edit, CallRejection)
+
+
+@pytest.mark.parametrize("cv", [CV_TEXT, "Jane\n\n  ## Skills\nPython", None])
+def test_markdown_cv_still_needs_a_heading(cv: str | None) -> None:
+    result = check_propose_cv_edit("propose_cv_edit", json.dumps(_PLAIN_WHOLE), cv=cv)
+    assert isinstance(result, CallRejection)
+    assert [e["type"] for e in result.log_fields["errors"]] == ["replace_all_shape"]
+
+
+@pytest.mark.parametrize("after", [None, "", "  \n\t "])
+def test_plain_cv_still_rejects_an_empty_whole_cv(after: str | None) -> None:
+    args = json.dumps({"op": "replace_all", "after": after})
+    result = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert isinstance(result, CallRejection)
+    assert result.reason == "invalid_args"
+
+
+async def _plain_setup(client: httpx.AsyncClient, token: str) -> dict[str, str]:
+    cv_id = await _create_cv(client, token, PLAIN_CV)
+    app_id = await _create_app(client, token, cv_id)
+    return {"token": token, "cv_id": cv_id, "app_id": app_id}
+
+
+async def test_plain_cv_gets_a_plain_whole_cv_card(
+    client: httpx.AsyncClient, registered_user: dict
+) -> None:
+    s = await _plain_setup(client, registered_user["access_token"])
+
+    events, fake = await _send(
+        client,
+        s,
+        _chunk("Tailored it."),
+        *_call_chunks(0, _PLAIN_WHOLE),
+        text="Адаптируй CV полностью под вакансию",
+    )
+
+    assert len(fake.calls) == 1  # no parse retry, no structure repair
+    (card,) = _cards(events)
+    assert card["op"] == "replace_all"
+    assert card["before_text"] == PLAIN_CV
+    assert card["after_text"] == PLAIN_AFTER
+    assert card["warning"] is None
+    assert MALFORMED_CALL_NOTE not in _tokens(events)
+
+
+# ---------------------------------------------------------------------------
+# Retry nudge after a shape rejection
+# ---------------------------------------------------------------------------
+
+_SHAPE_FIX = 'a "# Name" line'
+
+
+def test_shape_rejection_nudge_says_what_to_fix() -> None:
+    rejection = check_propose_cv_edit(
+        "propose_cv_edit", json.dumps(_PLAIN_WHOLE), cv=CV_TEXT
+    )
+    assert isinstance(rejection, CallRejection)
+
+    nudge = parse_retry_nudge([rejection])
+
+    assert _SHAPE_FIX in nudge
+    assert '"## Section" headings' in nudge
+    assert "code fence" in nudge
+    # Never the model's text.
+    assert "PROFILE" not in nudge
+
+
+def test_other_rejections_get_no_shape_line() -> None:
+    bad = check_propose_cv_edit("propose_cv_edit", json.dumps({"op": "replace"}))
+    assert isinstance(bad, CallRejection)
+    assert _SHAPE_FIX not in parse_retry_nudge([bad])
+    assert _SHAPE_FIX not in parse_retry_nudge([])
+
+
+async def test_chat_retry_after_a_shape_rejection_carries_the_shape_line(
+    client: httpx.AsyncClient, setup: dict[str, str]
+) -> None:
+    plain = [_chunk("Tailored."), *_call_chunks(0, _PLAIN_WHOLE)]
+    fake = _SequenceGroq(plain, [_chunk("Tailored."), *_call_chunks(0, _WHOLE)])
+
+    events = await _send_seq(client, setup, fake, "tailor the whole CV")
+
+    assert len(fake.calls) == 2
+    nudge = fake.calls[1]["messages"][-1]
+    assert nudge["role"] == "system"
+    assert _SHAPE_FIX in nudge["content"]
+    (card,) = _cards(events)
+    assert card["after_text"] == NEW_CV
+
+
+# ---------------------------------------------------------------------------
+# Still the wrong shape after the retry: a specific note
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [("tailor the whole CV", "en"), ("Адаптируй CV полностью под вакансию", "ru")],
+)
+async def test_whole_cv_in_the_wrong_shape_twice_gets_the_shape_note(
+    client: httpx.AsyncClient, setup: dict[str, str], text: str, language: str
+) -> None:
+    plain = [_chunk("Tailored."), *_call_chunks(0, _PLAIN_WHOLE)]
+    fake = _SequenceGroq(plain, plain)
+
+    events = await _send_seq(client, setup, fake, text)
+
+    assert len(fake.calls) == 2  # one parse retry, never more
+    assert _cards(events) == []
+    tokens = _tokens(events)
+    assert WHOLE_CV_SHAPE_NOTE[language] in tokens  # type: ignore[index]
+    assert MALFORMED_CALL_NOTE not in tokens
+    assert (await _cv_content(client, setup))["content"] == CV_TEXT
+
+
+def test_shape_note_points_to_structure_my_cv() -> None:
+    assert WHOLE_CV_SHAPE_NOTE["en"] == (
+        "The assistant returned the whole CV in a format the app can't use. "
+        "Try again, or use “Structure my CV” first."
+    )
+    assert "Structure my CV" in WHOLE_CV_SHAPE_NOTE["ru"]
+
+
+# ---------------------------------------------------------------------------
+# One wrapping code fence around the whole CV is stripped
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        f"```markdown\n{NEW_CV}\n```",
+        f"```\n{NEW_CV}\n```",
+        f"```md\n{NEW_CV}\n```",
+        f"\n  ```Markdown  \n{NEW_CV}\n```  \n",
+        f"```markdown\r\n{NEW_CV}\r\n```",
+    ],
+)
+def test_one_wrapping_fence_is_stripped(after: str) -> None:
+    args = json.dumps({"op": "replace_all", "after": after})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=CV_TEXT)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == NEW_CV
+
+
+def test_a_cv_with_inner_fences_is_left_as_is() -> None:
+    after = "```\nA\n```\n\nJANE DOE\n\n```\nB\n```"
+    args = json.dumps({"op": "replace_all", "after": after})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == after
+
+
+@pytest.mark.parametrize("after", ["```\n```", "```markdown\n  \n```"])
+def test_an_empty_fenced_cv_is_rejected(after: str) -> None:
+    args = json.dumps({"op": "replace_all", "after": after})
+    result = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert isinstance(result, CallRejection)
+
+
+def test_a_fenced_plain_cv_still_needs_headings_on_a_markdown_cv() -> None:
+    args = json.dumps({"op": "replace_all", "after": f"```\n{PLAIN_AFTER}\n```"})
+    result = check_propose_cv_edit("propose_cv_edit", args, cv=CV_TEXT)
+    assert isinstance(result, CallRejection)
+    assert result.is_replace_all_shape
+
+
+def test_only_replace_all_is_unfenced() -> None:
+    fenced = "```\nPython\n```"
+    args = json.dumps({"op": "replace", "before": "- Python", "after": fenced})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=CV_TEXT)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == fenced
+
+
+async def test_fenced_whole_cv_card_holds_no_fence_lines(
+    client: httpx.AsyncClient, setup: dict[str, str]
+) -> None:
+    fenced = {"op": "replace_all", "after": f"```markdown\n{NEW_CV}\n```"}
+    events, _ = await _send(client, setup, _chunk("Done."), *_call_chunks(0, fenced))
+
+    (card,) = _cards(events)
+    assert card["after_text"] == NEW_CV
+    (accepted,) = [card]
+    assert (await _decide(client, setup, accepted["id"])).status_code == 200
+    assert "```" not in (await _cv_content(client, setup))["content"]
+
+
+@pytest.mark.parametrize("tag", ["text", "plaintext", "txt", "TEXT"])
+def test_a_plain_cv_in_a_text_fence_is_unfenced(tag: str) -> None:
+    """A plain CV is likelier to come back in a ```text fence than in a
+    ```markdown one; its fence lines must not land in the CV either."""
+    after = f"```{tag}\n{PLAIN_AFTER}\n```"
+    args = json.dumps({"op": "replace_all", "after": after})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == PLAIN_AFTER
+
+
+def test_a_fence_opener_with_more_than_a_tag_is_not_unfenced() -> None:
+    after = f"```python print(1)\n{PLAIN_AFTER}\n```"
+    args = json.dumps({"op": "replace_all", "after": after})
+    edit = check_propose_cv_edit("propose_cv_edit", args, cv=PLAIN_CV)
+    assert not isinstance(edit, CallRejection)
+    assert edit.after_text == after

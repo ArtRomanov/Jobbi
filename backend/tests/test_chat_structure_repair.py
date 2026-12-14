@@ -252,6 +252,13 @@ def test_structure_rules_follow_the_edit_rules_when_a_cv_is_linked() -> None:
     assert "structure or format the CV" in _CV_STRUCTURE_RULES
 
 
+def test_structure_rule_leaves_the_op_to_edit_rule_1() -> None:
+    """Structuring a plain CV spans every section: edit rule 1 picks the op
+    (replace_all), so structure rule 4 must not ask for one edit per section."""
+    assert "one section per edit" not in _CV_STRUCTURE_RULES
+    assert "keeping every word as it is" in _CV_STRUCTURE_RULES
+
+
 def test_no_structure_rules_without_a_cv() -> None:
     assert _CV_STRUCTURE_RULES not in build_system_prompt(_App(), None)  # type: ignore[arg-type]
 
@@ -260,8 +267,12 @@ def test_no_structure_rules_without_a_cv() -> None:
 # Groq chat model's input cap is 7 000 tokens a minute; the CV, the vacancy
 # and the history need the rest (`test_a_typical_cv_and_vacancy_leave_room_
 # for_the_chat`). Raised from 1 600 for edit rules 5 (non-edit requests
-# answered in the text) and 10 (replace_all), backlog #34.
-FIXED_PROMPT_TOKEN_CAP = 1_650
+# answered in the text) and 10 (replace_all), backlog #34. Raised from 1 650
+# when rule 1 started choosing replace_all vs patches by scope (~+35 tokens).
+# Raised from 1 675 for tailoring depth (rule 1), a non-empty replace_all
+# reply (rule 5), the 2-page whole-CV budget (rule 10) and answering "is that
+# it?" (rule 11): ~+160 tokens.
+FIXED_PROMPT_TOKEN_CAP = 1_830
 
 
 def test_fixed_prompt_part_stays_under_its_cap() -> None:

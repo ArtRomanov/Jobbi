@@ -41,3 +41,6 @@ export const QUICK_ACTIONS = [
 
 /** Toast after a CV change card is accepted (spec 011 §2.5). */
 export const CARD_ACCEPTED_MESSAGE = "Change applied to your CV";
+
+/** A whole CV should fit this many A4 pages (backend `MAX_CV_PAGES`). */
+export const MAX_CV_PAGES = 2;

@@ -176,4 +176,30 @@ SCENARIOS: tuple[Scenario, ...] = (
             Request("CV stays English", (Check("cv_no_cyrillic"),)),
         ),
     ),
+    # Live 2026-11-27: "tailor the CV to the job" got one PROFILE patch. Edit
+    # rule 1 judges by scope, so the whole CV should come back as one
+    # replace_all card; read the saved cards to see which op was used.
+    Scenario(
+        id="russian_tailor",
+        turns=(Turn("Подгони, пожалуйста, CV под вакансию."),),
+        requests=(
+            *_STRUCTURE,
+            Request("reply in Russian", (Check("reply_cyrillic"),)),
+            Request("CV stays English", (Check("cv_no_cyrillic"),)),
+        ),
+    ),
+    # Live 2026-12-03: "is that it? only one change" got another whole-CV
+    # card and no text. Edit rule 11: answer in the text what else could
+    # change and what needs facts the CV lacks.
+    Scenario(
+        id="is_that_it",
+        turns=(
+            Turn("Tailor my CV to this vacancy."),
+            Turn("Is that it? Only one change?", expects_change=False),
+        ),
+        requests=(
+            *_STRUCTURE,
+            Request("answers in the text", (Check("reply_asks_or_explains"),)),
+        ),
+    ),
 )

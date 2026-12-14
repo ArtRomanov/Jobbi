@@ -6,3 +6,5 @@ export { CvChangeCard } from "./ui/cv-change-card";
 export { QUICK_ACTIONS } from "./lib/constants";
 export { replaceCardInMessages } from "./lib/replace-card";
 export { mergeCardStates } from "./lib/merge-card-states";
+export { CvPageCounterProvider } from "./model/cv-page-counter";
+export type { CvPageCounter } from "./model/cv-page-counter";

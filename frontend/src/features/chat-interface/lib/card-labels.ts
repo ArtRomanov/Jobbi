@@ -1,4 +1,5 @@
 import type { ChangeCard } from "@/entities/chat";
+import { MAX_CV_PAGES } from "./constants";
 
 /** How many characters of the anchor line the "Added after:" label shows. */
 export const ANCHOR_PREVIEW_LENGTH = 40;
@@ -59,3 +60,9 @@ export function getCardActionLabel(
 
 /** Visible prefix of a card's warning (readable without colour). */
 export const CARD_WARNING_PREFIX = "Check before accepting: ";
+
+/** "2 pages", or "3 pages — over the 2-page limit" past `MAX_CV_PAGES`. */
+export function getPageCountLabel(pages: number): string {
+  const count = `${pages} ${pages === 1 ? "page" : "pages"}`;
+  return pages > MAX_CV_PAGES ? `${count} — over the ${MAX_CV_PAGES}-page limit` : count;
+}

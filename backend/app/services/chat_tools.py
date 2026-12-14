@@ -16,6 +16,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -50,6 +51,35 @@ PASSAGE_NOT_FOUND_NOTE: dict[Language, str] = {
     ),
 }
 
+# A whole-CV edit (replace_all) of a CV in the Markdown shape that came back
+# without a "#"/"##" heading, even after the retry: no card, and the user is
+# pointed at the quick action that puts the CV in that shape.
+WHOLE_CV_SHAPE_NOTE: dict[Language, str] = {
+    "en": (
+        "The assistant returned the whole CV in a format the app can't use. "
+        "Try again, or use \u201cStructure my CV\u201d first."
+    ),
+    "ru": (
+        "Ассистент вернул CV целиком в формате, который приложение не может "
+        "использовать. Попробуйте ещё раз или сначала нажмите "
+        "\u00abStructure my CV\u00bb."
+    ),
+}
+
+# The whole-CV retry (markers on wrapped lines, over the 2-page budget)
+# brought back no usable whole CV (rate limit, text only, a call the parser
+# or the fact guard left out): the card shown is the first one.
+WHOLE_CV_RETRY_KEPT_NOTE: dict[Language, str] = {
+    "en": (
+        "Couldn't get a revised version of the whole CV, so the card shows "
+        "the earlier one."
+    ),
+    "ru": (
+        "Не удалось получить исправленную версию всего CV — в карточке "
+        "предыдущий вариант."
+    ),
+}
+
 # Bounds one reply; extra calls are dropped with the malformed note.
 MAX_CARDS_PER_REPLY = 10
 
@@ -58,12 +88,12 @@ PROPOSE_CV_EDIT_TOOL: dict[str, Any] = {
     "function": {
         "name": PROPOSE_CV_EDIT,
         "description": (
-            "Propose ONE edit to the candidate's CV text. The user sees it as a "
+            "Propose an edit to the candidate's CV text. The user sees it as a "
             "card and decides to accept or reject it; nothing changes before "
-            "that. Call it once per separate edit; when the user asks for "
-            "several changes, call it several times in the same reply. Quote CV "
-            "passages exactly as they appear in the CV block, character for "
-            "character."
+            "that. For one or a few places: one call per place, all in the "
+            "same reply. When the request changes most of the CV: one "
+            "replace_all call instead (edit rule 1). Quote CV passages exactly "
+            "as they appear in the CV block, character for character."
         ),
         # Groq checks every call against this schema and fails the whole reply
         # (`tool_use_failed`) on a mismatch, so the schema only says what it
@@ -202,7 +232,7 @@ class _ProposeCvEditArgs(BaseModel):
         return _POSITION_SYNONYMS.get(word, word)
 
     @model_validator(mode="after")
-    def _check_op_fields(self) -> Self:
+    def _check_op_fields(self, info: ValidationInfo) -> Self:
         # Custom error types: the rejection log names the rule that failed.
         match self.op:
             case "replace":
@@ -230,11 +260,14 @@ class _ProposeCvEditArgs(BaseModel):
                         "insert_anchor", "insert after_line needs an anchor"
                     )
             case "replace_all":
+                self.after = _unfenced(self.after)
                 if not _has_text(self.after):
                     raise PydanticCustomError(
                         "replace_all_fields", "replace_all needs the whole CV in after"
                     )
-                if not _MARKDOWN_HEADING.search(self.after or ""):
+                if _needs_heading(info) and not _MARKDOWN_HEADING.search(
+                    self.after or ""
+                ):
                     raise PydanticCustomError(
                         "replace_all_shape",
                         "replace_all needs the CV in Markdown (# / ## headings)",
@@ -242,9 +275,50 @@ class _ProposeCvEditArgs(BaseModel):
         return self
 
 
-# A whole-CV edit must be in the CV Markdown shape: at least one `#`/`##`
-# heading line. Keeps a stray plain-text draft (or a cut-off scrap) out.
+# A whole-CV edit of a CV in the Markdown shape (at least one `#`/`##`
+# heading line) must keep that shape: keeps a stray plain-text draft (or a
+# cut-off scrap) out. A plain-text CV may be replaced by plain text: the CV
+# page and the export already handle that CV.
 _MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,2}[ \t]+\S", re.MULTILINE)
+
+
+# A whole CV wrapped in one Markdown code fence: "```", optionally tagged as
+# Markdown or text ("```markdown", "```text", ...), alone on the first line
+# and "```" alone on the last.
+_FENCE_OPEN = re.compile(
+    r"```[ \t]*(?:markdown|md|text|plaintext|txt)?[ \t]*", re.IGNORECASE
+)
+
+
+def _unfenced(after: str | None) -> str | None:
+    """`after` without the one code fence the model wrapped the CV in.
+
+    Only a single wrapping fence goes: with another fence line inside, the
+    text is left as it is (cutting the outer lines would break the inner
+    fences). The fence lines never land in the CV.
+    """
+    if after is None:
+        return None
+    text = after.strip()
+    first_end, last_start = text.find("\n"), text.rfind("\n")
+    if first_end == -1 or not _FENCE_OPEN.fullmatch(text[:first_end].strip()):
+        return after
+    if text[last_start + 1 :].strip() != "```":
+        return after
+    body = text[first_end + 1 : last_start].removesuffix("\r")
+    if any(line.lstrip().startswith("```") for line in body.split("\n")):
+        return after
+    return body
+
+
+def _needs_heading(info: ValidationInfo) -> bool:
+    """A replace_all needs a heading unless the CV it replaces has none.
+
+    The CV comes in the validation context; without one (no CV known) the
+    heading is required.
+    """
+    cv = (info.context or {}).get("cv")
+    return not isinstance(cv, str) or bool(_MARKDOWN_HEADING.search(cv))
 
 
 def _word(value: str) -> str:
@@ -294,6 +368,14 @@ class CallRejection:
 
     reason: RejectReason
     log_fields: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_replace_all_shape(self) -> bool:
+        """A replace_all rejected for not being in the CV Markdown shape."""
+        return self.reason == "invalid_args" and any(
+            e.get("type") == "replace_all_shape"
+            for e in self.log_fields.get("errors", [])
+        )
 
     def summary(self) -> str:
         """A short, value-free line for the model's retry nudge."""
@@ -364,8 +446,14 @@ def _shape_fields(raw: Any) -> dict[str, Any]:
     return fields
 
 
-def check_propose_cv_edit(name: str, arguments: str) -> CvEdit | CallRejection:
-    """Validate one tool call: the edit, or why it is not one."""
+def check_propose_cv_edit(
+    name: str, arguments: str, *, cv: str | None = None
+) -> CvEdit | CallRejection:
+    """Validate one tool call: the edit, or why it is not one.
+
+    `cv` is the CV the card would be made against: a replace_all of a CV with
+    no `#`/`##` heading may itself have none. Without it, one is required.
+    """
     logged_name = name[:_MAX_LOGGED_NAME]
     if _canonical_name(name) != PROPOSE_CV_EDIT:
         return CallRejection(reason="wrong_name", log_fields={"name": logged_name})
@@ -383,7 +471,7 @@ def check_propose_cv_edit(name: str, arguments: str) -> CvEdit | CallRejection:
         )
     raw = _unwrap(raw)
     try:
-        args = _ProposeCvEditArgs.model_validate(raw)
+        args = _ProposeCvEditArgs.model_validate(raw, context={"cv": cv})
     except ValidationError as e:
         errors = [
             {
@@ -399,9 +487,11 @@ def check_propose_cv_edit(name: str, arguments: str) -> CvEdit | CallRejection:
     return _to_edit(args)
 
 
-def parse_propose_cv_edit(name: str, arguments: str) -> CvEdit | None:
+def parse_propose_cv_edit(
+    name: str, arguments: str, *, cv: str | None = None
+) -> CvEdit | None:
     """Validate one tool call; None when it is not a usable `propose_cv_edit`."""
-    result = check_propose_cv_edit(name, arguments)
+    result = check_propose_cv_edit(name, arguments, cv=cv)
     return result if isinstance(result, CvEdit) else None
 
 

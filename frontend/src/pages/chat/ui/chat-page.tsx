@@ -15,10 +15,12 @@ import {
 import {
   ChatWindow,
   ChatInput,
+  CvPageCounterProvider,
   QuickActionBar,
   mergeCardStates,
   replaceCardInMessages,
 } from "@/features/chat-interface";
+import { countCvPdfPages } from "@/features/cv-pdf";
 import { Button, colors, fonts, useToast } from "@/shared/ui";
 
 /**
@@ -366,13 +368,16 @@ export function ChatPage() {
       </div>
 
       {/* Messages area */}
-      <ChatWindow
-        applicationId={applicationId}
-        messages={messages}
-        streamingContent={streamingContent}
-        isLoading={isLoadingHistory}
-        onCardUpdated={handleCardUpdated}
-      />
+      {/* Whole-CV cards count the new CV's PDF pages (2-page limit). */}
+      <CvPageCounterProvider counter={countCvPdfPages}>
+        <ChatWindow
+          applicationId={applicationId}
+          messages={messages}
+          streamingContent={streamingContent}
+          isLoading={isLoadingHistory}
+          onCardUpdated={handleCardUpdated}
+        />
+      </CvPageCounterProvider>
 
       {/* Quick actions */}
       {!isLoadingApp && application && (

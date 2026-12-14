@@ -48,6 +48,8 @@ from app.services.chat_tools import (
     PASSAGE_NOT_FOUND_NOTE,
     PROPOSE_CV_EDIT_TOOL,
     REJECTED_CALLS_NOTE,
+    WHOLE_CV_RETRY_KEPT_NOTE,
+    WHOLE_CV_SHAPE_NOTE,
     CallRejection,
     CvEdit,
     check_propose_cv_edit,
@@ -66,6 +68,14 @@ from app.services.llm_stream import (
     LlmRateLimitError,
     LlmRequestTooLargeError,
     LlmToolCall,
+)
+from app.services.whole_cv_check import (
+    check_whole_cv,
+    length_warning,
+    strip_spurious_markup,
+    whole_cv_retry_nudge,
+    whole_cv_summary,
+    whole_edit,
 )
 
 logger = structlog.get_logger()
@@ -272,8 +282,9 @@ _PROMISE = re.compile(
 FOLLOW_UP_NUDGE = (
     "Your reply above proposed no CV edit. The CV block in the first system "
     "message is the current CV; you have no other tool and nothing to fetch. "
-    "Now call propose_cv_edit once for each change the user asked for in "
-    "their latest message, all in this reply. If no change was asked for, or "
+    "Now propose the changes the user asked for in their latest message, all "
+    'in this reply: ONE op "replace_all" call if they change most of the CV, '
+    "else one call per place. If no change was asked for, or "
     "a change cannot be made, say so in one sentence instead. Do not repeat "
     "your earlier text."
 )
@@ -297,6 +308,16 @@ def retry_nudge(rejection: str) -> str:
     return _RETRY_NUDGE.format(error=rejection)
 
 
+# Added to the parse retry only when a replace_all lacked the CV Markdown
+# shape: the generic "invalid arguments" line does not say how to fix it.
+SHAPE_RETRY_LINE = (
+    "\nYour replace_all is not in the CV Markdown shape. Write the whole CV "
+    'again in `after` with a "# Name" line on top and "## Section" headings '
+    "for its sections (the Markdown shape of the structure rules), keeping "
+    "all its content, and do not wrap it in a code fence."
+)
+
+
 def parse_retry_nudge(rejections: Sequence[CallRejection]) -> str:
     """The retry nudge when our parser rejected every call of the reply.
 
@@ -304,7 +325,10 @@ def parse_retry_nudge(rejections: Sequence[CallRejection]) -> str:
     never the model's argument values.
     """
     lines = [f"call {i}: {r.summary()}" for i, r in enumerate(rejections, 1)]
-    return retry_nudge("; ".join(lines))
+    nudge = retry_nudge("; ".join(lines))
+    if any(r.is_replace_all_shape for r in rejections):
+        nudge += SHAPE_RETRY_LINE
+    return nudge
 
 
 def drop_unsupported_edits(
@@ -387,9 +411,12 @@ def _edge_paragraphs(text: str) -> list[str]:
 
 
 def _validate_calls(
-    calls: list[LlmToolCall],
+    calls: list[LlmToolCall], cv: str
 ) -> tuple[list[CvEdit], list[CallRejection]]:
     """Split the model's tool calls into usable edits and rejections.
+
+    `cv` is the CV the cards would be made against (the shape a replace_all
+    must keep).
 
     Each rejection is logged once, with the call's shape only (see
     `CallRejection`): never CV text or argument values.
@@ -397,7 +424,7 @@ def _validate_calls(
     edits: list[CvEdit] = []
     rejections: list[CallRejection] = []
     for call in calls:
-        result = check_propose_cv_edit(call.name, call.arguments)
+        result = check_propose_cv_edit(call.name, call.arguments, cv=cv)
         if isinstance(result, CvEdit) and len(edits) >= MAX_CARDS_PER_REPLY:
             result = CallRejection(reason="over_card_limit")
         if isinstance(result, CvEdit):
@@ -432,14 +459,16 @@ def _log_rejection(rejection: CallRejection) -> None:
     )
 
 
-def _all_parser_rejected(calls: list[LlmToolCall]) -> list[CallRejection] | None:
+def _all_parser_rejected(
+    calls: list[LlmToolCall], cv: str | None
+) -> list[CallRejection] | None:
     """The rejections when the reply has calls and our parser rejects them all.
 
     Checked without logging: the caller logs them if it acts on them.
     """
     if not calls or any(c.rejected is not None for c in calls):
         return None
-    results = [check_propose_cv_edit(c.name, c.arguments) for c in calls]
+    results = [check_propose_cv_edit(c.name, c.arguments, cv=cv) for c in calls]
     rejections = [r for r in results if isinstance(r, CallRejection)]
     return rejections if len(rejections) == len(results) else None
 
@@ -621,6 +650,8 @@ class _CallOutcome:
     failed: int  # calls that are not a usable edit
     left_out: list[list[str]]  # per edit the fact guard left out: its names
     unplaced: int = 0  # edits whose quoted passage is not in the CV
+    # replace_all calls without the CV Markdown shape (not counted in failed)
+    shape_failed: int = 0
 
 
 def _call_outcome(
@@ -630,9 +661,11 @@ def _call_outcome(
     # note for the whole reply instead of a malformed-call line.
     rejected = any(c.rejected is not None for c in calls)
     calls = [c for c in calls if c.rejected is None]
+    shape_failed = 0
     if cv is not None:
-        edits, rejections = _validate_calls(calls)
-        failed = len(rejections)
+        edits, rejections = _validate_calls(calls, cv.content)
+        shape_failed = sum(r.is_replace_all_shape for r in rejections)
+        failed = len(rejections) - shape_failed
     else:
         edits, failed = [], len(calls)
     unplaced = 0
@@ -649,6 +682,7 @@ def _call_outcome(
         failed=failed,
         left_out=left_out,
         unplaced=unplaced,
+        shape_failed=shape_failed,
     )
 
 
@@ -704,6 +738,40 @@ def _all_unplaced(outcome: _CallOutcome) -> bool:
     return outcome.unplaced > 0 and not outcome.edits and not outcome.left_out
 
 
+def _strip_whole_markup(
+    cv: str, edits: Sequence[CvEdit], user_message: str
+) -> list[CvEdit]:
+    """The edits, a whole-CV edit without the markers it added to wrapped lines.
+
+    Markers still there after the retry are taken out: only those lines
+    change, back to their CV text, so no word is added or lost. Done before
+    the structure check, so a stray "## " is never read as a section. Kept
+    when the user asked for bullets or a list.
+    """
+    stripped: list[CvEdit] = []
+    for edit in edits:
+        if edit.op == "replace_all":
+            after = strip_spurious_markup(
+                cv, edit.after_text, user_message=user_message
+            )
+            if after != edit.after_text:
+                logger.info("chat_whole_cv_markup_repaired")
+                edit = replace(edit, after_text=after)
+        stripped.append(edit)
+    return stripped
+
+
+def _with_length_warning(edit: CvEdit, language: Language) -> CvEdit:
+    """A whole CV still over the 2-page budget keeps its card, with a warning
+    after any structure warning; any other edit as it is."""
+    if edit.op != "replace_all":
+        return edit
+    warnings = [
+        w for w in (edit.warning, length_warning(edit.after_text, language)) if w
+    ]
+    return replace(edit, warning=" ".join(warnings) or None)
+
+
 def _rejection(calls: list[LlmToolCall]) -> str | None:
     return next((c.rejected for c in calls if c.rejected is not None), None)
 
@@ -716,7 +784,8 @@ async def stream_chat_response(
     """Save the user message, stream the reply, then store its CV cards.
 
     Yields text chunks, at most one `ReplyText` (the fact guard marked an item
-    of the text already streamed), then exactly one `CardsReady` (possibly
+    of the text already streamed, or the server wrote the text of a whole-CV
+    card the model sent without any), then exactly one `CardsReady` (possibly
     empty) once the assistant message and its cards are saved. The model gets the
     `propose_cv_edit` tool only when the application has a CV linked (and
     owned by the same user).
@@ -790,7 +859,7 @@ async def _stream_reply(
     full_response: list[str] = []
     calls: list[LlmToolCall] = []
     # Parser-rejected first calls whose retry brought no call back.
-    carried_failed = 0
+    carried: list[CallRejection] = []
     try:
         async for item in _stream_sized(turn, fit, on_sent=keep_sent):
             if isinstance(item, LlmToolCall):
@@ -836,7 +905,11 @@ async def _stream_reply(
                 # Rate-limited or too large (the retry kept the first reply):
                 # the rejected edits still get their note.
                 calls.append(LlmToolCall(name="", arguments="", rejected=rejection))
-    elif tools and (parser_rejected := _all_parser_rejected(calls)):
+    elif tools and (
+        parser_rejected := _all_parser_rejected(
+            calls, cv.content if cv is not None else None
+        )
+    ):
         # Groq accepted the calls but our parser rejected every one (wrong
         # name, bad JSON, invalid arguments): no card would come of the
         # reply. One retry, never more, told only which rule each call broke;
@@ -850,7 +923,7 @@ async def _stream_reply(
         estimate, build = _second_build(turn, fit, reply, nudge)
         if estimate > (budget := turn.budget()):
             logger.info("chat_retry_skipped", estimated_tokens=estimate, budget=budget)
-            carried_failed = len(parser_rejected)
+            carried = parser_rejected
         else:
             logger.info("chat_parse_retry", reasons=[r.reason for r in parser_rejected])
             async for chunk in _stream_second_call(
@@ -866,7 +939,7 @@ async def _stream_reply(
             if not calls:
                 # No call came back (rate-limited, too large, or text only):
                 # the first calls keep their note.
-                carried_failed = len(parser_rejected)
+                carried = parser_rejected
     elif tools and needs_follow_up("".join(full_response), calls):
         # One nudge, never more: the model announced edits but made none.
         # It reuses the trimmed messages, and is skipped if it would not fit.
@@ -893,7 +966,9 @@ async def _stream_reply(
     user_texts = [m.content for m in history if m.role == "user"]
     job_post = application.notes or ""
     outcome = _call_outcome(calls, cv, user_texts=user_texts, job_post=job_post)
-    outcome.failed += carried_failed
+    carried_shape = sum(r.is_replace_all_shape for r in carried)
+    outcome.failed += len(carried) - carried_shape
+    outcome.shape_failed += carried_shape
     if cv is not None and _all_unplaced(outcome):
         # No card would come of the reply: every quote missed the CV. One
         # retry, never more, told to copy the quote exactly (the model's quote
@@ -928,9 +1003,69 @@ async def _stream_reply(
                     edits=retried.edits,
                     rejected=outcome.rejected or retried.rejected,
                     failed=outcome.failed + retried.failed,
+                    shape_failed=outcome.shape_failed + retried.shape_failed,
                     left_out=retried.left_out,
                     unplaced=retried.unplaced,
                 )
+    whole = whole_edit(outcome.edits)
+    # The whole-CV retry ran but brought back no usable whole CV.
+    whole_retry_kept = False
+    if cv is not None and whole is not None:
+        check = check_whole_cv(cv.content, whole.after_text, user_message=user_content)
+        if check.needs_retry:
+            # The whole CV adds markers to wrapped lines (they would become
+            # stray bullets) or is over the 2-page budget. One retry, never
+            # more, told what to fix; it reuses the trimmed messages and is
+            # skipped if it would not fit. The first card stands unless the
+            # retry brings back a usable whole CV (else a note says so); what
+            # is still wrong after it is fixed or flagged below.
+            reply = "".join(full_response).strip()
+            nudge = whole_cv_retry_nudge(check)
+            estimate, build = _second_build(turn, fit, reply, nudge)
+            if estimate > (budget := turn.budget()):
+                logger.info(
+                    "chat_whole_cv_retry_skipped",
+                    estimated_tokens=estimate,
+                    budget=budget,
+                )
+            else:
+                logger.info(
+                    "chat_whole_cv_retry",
+                    spurious_lines=check.spurious_lines,
+                    chars=check.chars,
+                )
+                whole_calls: list[LlmToolCall] = []
+                async for chunk in _stream_second_call(
+                    turn,
+                    build,
+                    has_text=bool(full_response),
+                    tool_choice="required",
+                    calls=whole_calls,
+                    event="chat_whole_cv_retry_failed",
+                ):
+                    full_response.append(chunk)
+                    yield chunk
+                retried = _call_outcome(
+                    whole_calls, cv, user_texts=user_texts, job_post=job_post
+                )
+                if whole_edit(retried.edits) is not None:
+                    outcome = _CallOutcome(
+                        edits=retried.edits,
+                        rejected=outcome.rejected or retried.rejected,
+                        failed=outcome.failed + retried.failed,
+                        shape_failed=outcome.shape_failed + retried.shape_failed,
+                        left_out=outcome.left_out,
+                        unplaced=outcome.unplaced + retried.unplaced,
+                    )
+                else:
+                    # The retry's text is already on screen: say the card is
+                    # the earlier one, and keep what the fact guard left out.
+                    whole_retry_kept = True
+                    outcome.left_out += [
+                        n for n in retried.left_out if n not in outcome.left_out
+                    ]
+    if cv is not None:
+        outcome.edits = _strip_whole_markup(cv.content, outcome.edits, user_content)
     if cv is not None and outcome.edits:
         problems = structure_problems(cv.content, outcome.edits, user_content)
         if any(problems):
@@ -968,9 +1103,12 @@ async def _stream_reply(
                     left_out = [*outcome.left_out]
                     left_out += [n for n in repaired.left_out if n not in left_out]
                     outcome = _CallOutcome(
-                        edits=repaired.edits,
+                        edits=_strip_whole_markup(
+                            cv.content, repaired.edits, user_content
+                        ),
                         rejected=outcome.rejected or repaired.rejected,
                         failed=outcome.failed + repaired.failed,
+                        shape_failed=outcome.shape_failed + repaired.shape_failed,
                         left_out=left_out,
                         unplaced=outcome.unplaced + repaired.unplaced,
                     )
@@ -978,21 +1116,32 @@ async def _stream_reply(
                         cv.content, outcome.edits, user_content
                     )
             outcome.edits = with_structure_warnings(outcome.edits, problems, language)
+    if cv is not None:
+        outcome.edits = [_with_length_warning(e, language) for e in outcome.edits]
     edits, left_out = outcome.edits, outcome.left_out
     notes = (
         [REJECTED_CALLS_NOTE[language]] * outcome.rejected
         + [MALFORMED_CALL_NOTE] * outcome.failed
+        + [WHOLE_CV_SHAPE_NOTE[language]] * outcome.shape_failed
         + [PASSAGE_NOT_FOUND_NOTE[language]] * outcome.unplaced
         + [unsupported_names_note(names, language) for names in left_out]
+        + [WHOLE_CV_RETRY_KEPT_NOTE[language]] * whole_retry_kept
     )
     streamed = "".join(full_response)
+    filled = False
+    if cv is not None and not streamed.strip() and (whole := whole_edit(edits)):
+        # A whole-CV card with no reply text left the user guessing what
+        # changed (and unanswered): the server writes the summary instead.
+        streamed = whole_cv_summary(cv.content, whole.after_text, language)
+        filled = True
     marked = mark_left_out_items(streamed, left_out, language)
     note = ""
     if notes:
         # Each failed or left-out call becomes one line under the reply.
         note = ("\n\n" if streamed else "") + "\n".join(notes)
-    if marked != streamed:
-        # The text on screen announced a left-out edit: replace it as a whole.
+    if marked != streamed or filled:
+        # The text on screen announced a left-out edit, or was empty (or only
+        # whitespace) before the server's summary: replace it as a whole.
         yield ReplyText(text=marked + note)
     elif note:
         yield note
