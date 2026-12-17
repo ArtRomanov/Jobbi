@@ -12,7 +12,6 @@ export function userToFormValues(user: User): SettingsFormData {
     salary_max: user.salary_max !== null ? String(user.salary_max) : "",
     salary_currency: user.salary_currency ?? "",
     timezone: user.timezone ?? "",
-    summary_time: user.summary_time,
   };
 }
 
@@ -43,7 +42,7 @@ function timezoneLabel(zone: string): string {
  * Options for the timezone select: every IANA zone the browser knows, plus the
  * saved and detected values. `Etc/*` zones are hidden (their inverted sign makes
  * Etc/GMT+4 mean UTC−4) unless saved or detected, and then labeled with the real
- * offset. Timezone is required for summary scheduling, so there is no "Not set"
+ * offset. Timezone is required (the daily AI check limit follows the local day), so there is no "Not set"
  * choice — only a placeholder while nothing is saved yet (form validation still
  * rejects submitting it).
  */

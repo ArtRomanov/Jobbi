@@ -196,7 +196,7 @@ async def list_vacancies(
 
 
 async def count_new(db: AsyncSession, user_id: str) -> int:
-    """Cards in state `new` (the nav badge; the daily summary reuses it)."""
+    """Cards in state `new` (the nav badge)."""
     return await _count_state(db, user_id, "new")
 
 

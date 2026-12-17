@@ -45,7 +45,8 @@ class VacancySeenKey(Base):
     # NULL if never sent to the AI (pre-filtered or older than the cutoff).
     evaluated_at: Mapped[datetime | None] = mapped_column()
     # The post was longer than the AI window (`MAX_POST_CHARS`) when it was
-    # evaluated; counted by the daily summary's ✂️ line.
+    # evaluated. Still written by discovery, but unread since daily summary
+    # removal (it fed the summary's ✂️ line); drop in a later migration.
     cut_for_ai: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )

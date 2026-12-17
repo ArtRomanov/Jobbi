@@ -306,7 +306,6 @@ export const mockUser = {
   salary_max: null,
   salary_currency: null,
   timezone: "Europe/Berlin",
-  summary_time: "10:00",
   // Naive, like the backend: users.created_at is TIMESTAMP WITHOUT TIME ZONE
   created_at: "2026-01-01T00:00:00",
 };

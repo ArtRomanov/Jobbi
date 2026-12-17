@@ -1,7 +1,7 @@
 """Sending Telegram messages with one retry on flood control.
 
-Shared by the bot process (daily summaries, through PTB's `context.bot`) and
-the discovery worker (alerts, through a standalone `telegram.Bot`).
+Used by the discovery worker (alerts and forward replies, through a
+standalone `telegram.Bot`).
 
 Never log the bot token: Bot API URLs embed it, and `Bot.initialize()` puts it
 into the `InvalidToken` message. Errors here are logged by class and message

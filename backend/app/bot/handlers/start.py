@@ -21,8 +21,7 @@ START_MESSAGE = (
 
 ALREADY_LINKED_MESSAGE = (
     "✅ You're already connected! Forward a channel post to add it to your "
-    "Inbox, send any other job posting to track it, "
-    "or send /summary to see your pipeline."
+    "Inbox, or send any other job posting to track it."
 )
 
 LINK_SUCCESS_MESSAGE = (
@@ -30,7 +29,6 @@ LINK_SUCCESS_MESSAGE = (
     "Now you can:\n"
     "• Forward channel posts (even from private channels) to your Inbox\n"
     "• Send or forward other job postings to create applications\n"
-    "• Send /summary for an instant pipeline overview\n"
     "• Send /cancel to abort any in-progress conversation"
 )
 
@@ -54,7 +52,7 @@ class FailedCodeLimiter:
     its code messages are not checked against the database, it gets one
     "too many attempts" reply, then silence until old failures age out. This
     stops brute-forcing and keeps a flood of guesses from pushing the bot into
-    Telegram's global rate limit (which would also delay daily summaries).
+    Telegram's global rate limit (which would also delay vacancy alerts).
     State is per process and resets on restart, which is acceptable here.
     """
 

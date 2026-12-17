@@ -48,7 +48,7 @@ export function SettingsPage() {
         const data = await getMe();
         if (cancelled) return;
 
-        // Daily-summary scheduling needs a timezone: on first visit, detect and save it.
+        // The daily AI check limit follows the local day: on first visit, detect and save the timezone.
         const detectedTimezone = data.timezone ? null : detectBrowserTimezone();
         if (!detectedTimezone) {
           setUser(data);
@@ -246,19 +246,13 @@ export function SettingsPage() {
           />
         </div>
 
-        <Divider label="Telegram daily summary (sent at this time in your timezone)" />
+        <Divider label="Your day (the daily AI check limit resets at local midnight)" />
 
         <FormSelect
           label="Timezone"
           options={timezoneOptions}
           error={errors.timezone?.message}
           {...register("timezone")}
-        />
-        <FormInput
-          label="Daily Summary Time"
-          type="time"
-          error={errors.summary_time?.message}
-          {...register("summary_time")}
         />
 
         {/* Off until a field differs from the saved profile; stays focusable

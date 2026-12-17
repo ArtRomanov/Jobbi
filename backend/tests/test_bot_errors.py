@@ -140,6 +140,5 @@ def test_build_application_registers_error_handler(monkeypatch):
         "app.bot.__main__.get_settings",
         lambda: SimpleNamespace(TELEGRAM_BOT_TOKEN=TOKEN),
     )
-    monkeypatch.setattr("app.bot.__main__.register_summary_jobs", lambda app: None)
     app = build_application()
     assert handle_error in app.error_handlers

@@ -29,6 +29,7 @@ class User(Base):
     salary_currency: Mapped[str | None] = mapped_column(String(3))
 
     timezone: Mapped[str | None] = mapped_column(String(64))
+    # unused since daily summary removal; drop in a later migration
     summary_time: Mapped[str] = mapped_column(
         String(5), nullable=False, default="10:00", server_default="10:00"
     )

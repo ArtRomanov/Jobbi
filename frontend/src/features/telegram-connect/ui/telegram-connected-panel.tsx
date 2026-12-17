@@ -42,7 +42,7 @@ export function TelegramConnectedPanel({
           }}
         >
           <p style={{ fontSize: "0.875rem", color: colors.textSecondary, marginBottom: "0.75rem" }}>
-            Disconnect Telegram? The bot will stop sending daily summaries and you won&apos;t be
+            Disconnect Telegram? The bot will stop sending vacancy alerts and you won&apos;t be
             able to add applications from Telegram until you reconnect.
           </p>
           <div style={{ display: "flex", gap: "0.5rem" }}>

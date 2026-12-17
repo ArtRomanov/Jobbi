@@ -16,7 +16,6 @@ class UserRead(BaseModel):
     salary_max: int | None
     salary_currency: str | None
     timezone: str | None
-    summary_time: str
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -30,14 +29,8 @@ class UserUpdate(BaseModel):
     salary_min: int | None = None
     salary_max: int | None = None
     salary_currency: str | None = Field(default=None, max_length=3)
-    # null clears the zone (the bot then uses UTC).
+    # null clears the zone (UTC is then used).
     timezone: str | None = Field(default=None, max_length=64)
-    # 24-hour HH:MM, 00:00–23:59. Omit to keep the current value; null is
-    # rejected because the column is NOT NULL. [0-9], not \d: \d also matches
-    # non-ASCII digits such as "٠".
-    summary_time: str | None = Field(
-        default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
-    )
 
     @field_validator("timezone")
     @classmethod
@@ -47,14 +40,6 @@ class UserUpdate(BaseModel):
             return value
         if not is_valid_timezone(value):
             raise ValueError(f"Unknown timezone: {value!r}")
-        return value
-
-    @field_validator("summary_time")
-    @classmethod
-    def _reject_null_summary_time(cls, value: str | None) -> str | None:
-        # Runs only for values the client sent, so an omitted field stays allowed.
-        if value is None:
-            raise ValueError("summary_time cannot be null")
         return value
 
 

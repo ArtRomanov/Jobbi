@@ -65,17 +65,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("SettingsPage — timezone and daily summary", () => {
-  it("shows the timezone and summary time fields with saved values", async () => {
+describe("SettingsPage — timezone", () => {
+  it("shows the saved timezone and no daily summary time field", async () => {
     renderWithProviders(<SettingsPage />);
     await waitForForm();
 
-    const timezone = screen.getByLabelText("Timezone");
-    const summaryTime = screen.getByLabelText("Daily Summary Time");
-
-    expect(timezone).toHaveValue("Europe/Berlin");
-    expect(summaryTime).toHaveAttribute("type", "time");
-    expect(summaryTime).toHaveValue("10:00");
+    expect(screen.getByLabelText("Timezone")).toHaveValue("Europe/Berlin");
+    expect(screen.queryByLabelText("Daily Summary Time")).not.toBeInTheDocument();
   });
 
   it("auto-detects and saves the timezone exactly once when it is not set", async () => {
@@ -198,13 +194,13 @@ describe("SettingsPage — timezone and daily summary", () => {
     await user.click(screen.getByRole("button", { name: "Save Changes" }));
 
     expect(
-      await screen.findByText("Timezone is required for the daily summary"),
+      await screen.findByText("Timezone is required"),
     ).toBeInTheDocument();
     expect(timezone).toHaveAttribute("aria-invalid", "true");
     expect(patches).toHaveLength(0);
   });
 
-  it("Save sends the edited timezone and summary time", async () => {
+  it("Save sends the edited timezone", async () => {
     const patches = capturePatches();
     const user = userEvent.setup();
 
@@ -212,15 +208,11 @@ describe("SettingsPage — timezone and daily summary", () => {
     await waitForForm();
 
     await user.selectOptions(screen.getByLabelText("Timezone"), "America/New_York");
-    const summaryTime = screen.getByLabelText("Daily Summary Time");
-    await user.clear(summaryTime);
-    await user.type(summaryTime, "08:30");
-    expect(summaryTime).toHaveValue("08:30");
 
     await user.click(screen.getByRole("button", { name: "Save Changes" }));
 
     expect(await screen.findByText("Profile updated.")).toBeInTheDocument();
-    expect(patches).toEqual([{ timezone: "America/New_York", summary_time: "08:30" }]);
+    expect(patches).toEqual([{ timezone: "America/New_York" }]);
   });
 });
 

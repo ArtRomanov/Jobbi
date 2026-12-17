@@ -114,7 +114,7 @@ export function TelegramSection() {
         id={headingId}
         headingRef={headingRef}
         title="Telegram"
-        subtitle="Add applications from Telegram and get a daily pipeline summary"
+        subtitle="Add applications and Inbox vacancies from Telegram"
       />
       <p aria-live="polite" style={{ ...MUTED_TEXT_STYLE, marginBottom: "0.75rem" }}>
         Status:{" "}
